@@ -1,0 +1,101 @@
+# ftlc-bridge
+
+A plugin for [FTLC](https://rysana.com/ftlc) that lets a C++ program use Objective-C++, Apple's frameworks and
+prebuilt C++ libraries such as LLVM on macOS.
+
+FTLC compiles none of these itself. With this plugin, `__import("window.mm")` hands the file to Apple clang, builds
+it as a dylib, and declares its functions in your program with their types.
+
+```objc
+// window.mm
+// bridge: -framework Foundation
+#import <Foundation/Foundation.h>
+BRIDGE long upper(const char* text, char* out, long size) {
+    NSString* s = [@(text) uppercaseString];
+    return [s getCString:out maxLength:size encoding:NSUTF8StringEncoding] ? (long)s.length : -1;
+}
+```
+
+```cpp
+// main.cpp
+#include <cstdio>
+__import("window.mm");
+int main() {
+    char out[32];
+    upper("hello", out, sizeof out);
+    std::puts(out);  // HELLO
+}
+```
+
+```sh
+./ftlc-bridge main.cpp -o main && ./main
+```
+
+## Build
+
+Needs macOS on Apple silicon, Xcode's command line tools, and FTLC 0.5.10.
+
+```sh
+scripts/build.sh            # downloads FTLC's source, checks its SHA-256, writes ./ftlc-bridge
+tests/run.sh ./ftlc-bridge
+```
+
+FTLC plugins are compiled into the compiler, so `./ftlc-bridge` is a complete FTLC and is used in place of `ftlc`.
+
+## Bridge files
+
+A bridge file ends in `.mm` (Objective-C++ with ARC) or `.bridge.cpp` (C++). Clang compiles it as C++20 at `-O2`. In it:
+
+- `BRIDGE` before a function definition at file scope exports the function.
+- `// bridge: <flags>` adds clang flags: `-framework`, `-I`, `-D`, `-L`, `-l`, `-std=` and similar.
+- `// bridge-config: llvm-config --cxxflags --ldflags --libs core` adds the flags that a `*-config` program prints.
+
+Flags that could make clang load or run other code (`-fplugin`, `-Xclang`, `-B`) are refused. A bridge file can still
+make `*-config` programs from your `PATH` run while compiling, so treat files you did not write as you would a build
+script.
+
+Parameters and results can be numbers, enums, pointers, structs that are trivially copyable and standard-layout, and
+function pointers. FTLC functions passed as callbacks can be called on any thread. For a struct, include one header with
+its definition in both files.
+
+Refused with an error: `std::` types and references in a signature, overloads, templates, default arguments and variadic
+functions. FTLC's standard library lays its types out differently from Apple's, so pass a pointer and a length instead.
+
+## Limits
+
+- **It does not make FTLC produce dylibs.** The output is still an executable. A plugin cannot change FTLC's linker.
+- **It is not Objective-C++ in FTLC.** Clang compiles the `.mm` file, at clang's speed. The result is cached and rebuilt
+  when the file, its flags or a header it includes changes.
+- Each call crosses a library boundary and is not inlined.
+- A function pointer inside a struct, or passed as `void*`, is not converted: use a function pointer parameter.
+- Do not let memory from one side be freed by the other, and do not pass `FILE*` across: there are two C libraries.
+- A C++ or Objective-C exception that leaves a `BRIDGE` function ends the program.
+- Structs are compared by the total size of the arguments when a function is called. Two definitions of equal size but
+  different fields are not detected.
+- The plugin uses FTLC's `import_module` attribute, which FTLC does not document for macOS, and an experimental plugin
+  API. It is pinned to one FTLC version for that reason.
+
+## Shipping a program
+
+By default the program loads its dylibs from `~/.cache/ftlc-bridge`, which suits development only. To ship it, put
+them next to the executable:
+
+```sh
+FTLC_BRIDGE_OUT=dist ./ftlc-bridge main.cpp -o dist/main
+```
+
+| Variable | Meaning |
+|---|---|
+| `FTLC_BRIDGE_OUT` | copy the dylibs here; the program looks for them in its own directory |
+| `FTLC_BRIDGE_CACHE` | cache directory (default `~/.cache/ftlc-bridge`) |
+| `FTLC_BRIDGE_CXX` | clang to use (default `/usr/bin/clang++`) |
+
+## Alternatives
+
+These forks change the compiler itself: [rabbitpp](https://github.com/theojcw-source/rabbitpp) compiles Objective-C++
+natively, and [jwmcglynn/ftlc](https://github.com/jwmcglynn/ftlc) links dylibs and frameworks. Upstream tracks the subject
+in [#346](https://github.com/rysana-os/ftlc/issues/346) and [#861](https://github.com/rysana-os/ftlc/issues/861).
+
+## License
+
+MIT. Not affiliated with Rysana.

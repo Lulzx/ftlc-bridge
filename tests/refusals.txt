@@ -1,0 +1,19 @@
+none|nothing to import: mark functions with BRIDGE|int f() { return 1; }
+stdtype|cannot use std:: types|#include <string>@BRIDGE int f(std::string s) { return 1; }
+reference|cannot take or return a reference|BRIDGE int f(int& s) { return s; }
+variadic|cannot be variadic|BRIDGE int f(int n, ...) { return n; }
+unnamed|needs a name|BRIDGE int f(int) { return 1; }
+overload|overloads cannot cross|BRIDGE int f(int a) { return a; }@BRIDGE int f(long a) { return 1; }
+nested|must be at file scope|namespace n {@BRIDGE int f(int a) { return a; }@}
+declared|not on a declaration|BRIDGE int f(int a);
+defaults|cannot have default arguments|BRIDGE int f(int a = 1) { return a; }
+nontrivial|numbers, pointers and plain structs only|struct S { S(); S(const S&); ~S(); int a; };@BRIDGE int f(S s) { return 1; }
+clang|clang: use of undeclared identifier 'nope'|BRIDGE int f(int a) {@    return nope;@}
+plugin|not a flag a bridge file may give clang|// bridge: -fplugin=/tmp/x.dylib@BRIDGE int f(int a) { return a; }
+xclang|not a flag a bridge file may give clang|// bridge: -Xclang -load@BRIDGE int f(int a) { return a; }
+linker|not a flag a bridge file may give clang|// bridge: -Wl,-rpath,/tmp@BRIDGE int f(int a) { return a; }
+command|name ends in -config|// bridge-config: rm -rf x@BRIDGE int f(int a) { return a; }
+configpath|name ends in -config|// bridge-config: ./evil-config --libs@BRIDGE int f(int a) { return a; }
+configopt|does not pass on|// bridge-config: llvm-config --define-variable=x@BRIDGE int f(int a) { return a; }
+configgone|failed (127)|// bridge-config: no-such-config --libs@BRIDGE int f(int a) { return a; }
+refresult|cannot take or return a reference|int g;@BRIDGE int& f(int a) { return g; }
