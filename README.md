@@ -1,10 +1,87 @@
 # ftlc-bridge
 
-A plugin for [FTLC](https://rysana.com/ftlc) that lets a C++ program use Objective-C++, Apple's frameworks and
-prebuilt C++ libraries such as LLVM on macOS.
+Import CUDA kernels, Apple frameworks and native C++ libraries into [FTLC](https://rysana.com/ftlc) programs, and run the
+CUDA kernels on your Mac's GPU.
 
-FTLC compiles none of these itself. With this plugin, `__import("window.mm")` hands the file to Apple clang, builds
-it as a dylib, and declares its functions in your program with their types.
+```cpp
+// saxpy.cu
+#include <cuda_runtime.h>
+
+__global__ void saxpy(float a, const float* x, float* y, unsigned n) {
+    unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = a * x[i] + y[i];
+}
+```
+
+```cpp
+// main.cpp
+#include <cstdio>
+#include <vector>
+__import("saxpy.cu");
+
+int main() {
+    std::vector<float> x(1000, 3), y(1000, 1);
+    gpu::buffer gx(x), gy(y);                                // copies in GPU memory
+    saxpy(gpu::grid(4), gpu::block(256), 2, gx, gy, 1000);   // returns before the kernel has finished
+    std::vector<float> result = gy.read();                   // waits for it
+    std::printf("%g\n", result[999]);                        // 7
+}
+```
+
+```sh
+./ftlc-bridge main.cpp -o main && ./main
+```
+
+There is no Metal shader to write, no kernel to look up and no argument array to fill in. `saxpy` is an ordinary typed
+function: passing `x` instead of `gx`, or a buffer of `int`, is a compile error.
+
+| Import | Compiled by | Gives you |
+|---|---|---|
+| `__import("kernels.cu")` | [CuMetal](https://github.com/Lulzx/cuda-metal) | a function that launches each `__global__` kernel |
+| `__import("kernels.ptx")` | nothing at build time | the same, from PTX text |
+| `__import("window.mm")` | Apple clang | the file's exported Objective-C++ functions, which can use Apple's frameworks |
+| `__import("llvm.bridge.cpp")` | Apple clang | the file's exported C++ functions, which can use prebuilt libraries |
+
+FTLC itself compiles none of these on macOS. The results are cached, so editing `main.cpp` does not compile the imported
+files again.
+
+## Install
+
+Needs macOS on Apple silicon, Xcode's command line tools, and FTLC 0.6.0.
+
+```sh
+git clone https://github.com/Lulzx/ftlc-bridge && cd ftlc-bridge
+scripts/build.sh                  # downloads FTLC's source, checks its SHA-256, writes ./ftlc-bridge
+brew install lulzx/tap/cumetal    # for CUDA and PTX imports only
+tests/run.sh ./ftlc-bridge
+```
+
+FTLC plugins are compiled into the compiler, so `./ftlc-bridge` is a complete FTLC and is used in place of `ftlc`.
+
+Examples: [`examples/cuda`](examples/cuda) runs a CUDA kernel, [`examples/appkit`](examples/appkit) opens a window with
+callbacks into the FTLC program, and [`examples/llvm`](examples/llvm) runs LLVM's optimizer on a piece of IR.
+
+## CUDA kernels
+
+CuMetal's `cumetalc` compiles the device code of a `.cu` file to PTX. That is cached until the file, a file it includes
+or CuMetal changes. Host code in the file is not used. `// bridge: -Iinclude -DN=4` in the file adds flags; only `-I` and
+`-D` are accepted.
+
+CuMetal turns the PTX into a Metal shader when the program first launches a kernel. The first launch therefore takes
+longer, and errors in a `.ptx` file show only then. Errors in a `.cu` file are reported at their line when you compile.
+
+- **Memory.** `gpu::buffer<T>` owns GPU memory, with `write` and `read`. `gpu::synchronize()` waits for all kernels.
+- **Errors.** A failed CUDA call throws `gpu::error`.
+- **Types.** Parameters have their C++ types. A struct whose fields the `.cu` file lays out differently is a compile
+  error, also in a buffer. Structs in a `.ptx` file, and instances of struct templates, are compared by size only.
+- **Kernels without a C++ name** (`extern "C"`, or `saxpy` instead of `_Z5saxpyfPKfPfj` in PTX) keep only the sizes:
+  pointers are not told from 64-bit integers, nor what a pointer points to.
+- **Templates.** Instances of a kernel template are overloads. Those with the same parameters have their template
+  arguments in the name: `fill<float, 2>` is `fill_float_2`.
+- **Not supported:** streams, textures, surfaces and global variables. Beyond that, a kernel works if CuMetal supports
+  what it uses: see its [known gaps](https://github.com/Lulzx/cuda-metal/blob/main/docs/known-gaps.md).
+
+## Objective-C++ and C++ libraries
 
 ```objc
 // window.mm
@@ -27,24 +104,7 @@ int main() {
 }
 ```
 
-```sh
-./ftlc-bridge main.cpp -o main && ./main
-```
-
-## Build
-
-Needs macOS on Apple silicon, Xcode's command line tools, and FTLC 0.6.0.
-
-```sh
-scripts/build.sh            # downloads FTLC's source, checks its SHA-256, writes ./ftlc-bridge
-tests/run.sh ./ftlc-bridge
-```
-
-FTLC plugins are compiled into the compiler, so `./ftlc-bridge` is a complete FTLC and is used in place of `ftlc`.
-
-## Bridge files
-
-A bridge file ends in `.mm` (Objective-C++ with ARC) or `.bridge.cpp` (C++). Clang compiles it as C++20 at `-O2`. In it:
+A bridge file ends in `.mm` (Objective-C++ with ARC) or `.bridge.cpp` (C++). Clang builds it into a dylib, as C++20 at `-O2`. In it:
 
 - `BRIDGE` before a function definition at file scope exports the function.
 - `// bridge: <flags>` adds clang flags: `-framework`, `-I`, `-D`, `-L`, `-l`, `-std=` and similar.
@@ -61,47 +121,13 @@ its definition in both files.
 Refused with an error: `std::` types and references in a signature, overloads, templates, default arguments and variadic
 functions. FTLC's standard library lays its types out differently from Apple's, so pass a pointer and a length instead.
 
-## Examples
-
-- [`examples/appkit`](examples/appkit): a window, with callbacks into the FTLC program.
-- [`examples/llvm`](examples/llvm): LLVM's optimizer on a piece of IR.
-- [`examples/cuda`](examples/cuda): a CUDA kernel on the Apple GPU.
-
-## CUDA kernels
-
-`__import("saxpy.cu")` declares a function for each `__global__` function of a CUDA file. Calling it launches the kernel
-on the Apple GPU through [CuMetal](https://github.com/Lulzx/cuda-metal) (`brew install lulzx/tap/cumetal`).
-
-```cpp
-__import("saxpy.cu");    // __global__ void saxpy(float a, const float* x, float* y, unsigned n)
-gpu::buffer gx(x), gy(y);                                   // copies of two std::vector<float>
-saxpy(gpu::grid(4), gpu::block(256), 2, gx, gy, 1000);      // returns before the kernel has finished
-std::vector<float> result = gy.read();                      // waits for it
-```
-
-CuMetal's `cumetalc` compiles the file to PTX, which is cached until the file, a file it includes or CuMetal changes.
-Host code in it is not used. `// bridge: -Iinclude -DN=4` in the file adds flags. `__import("saxpy.ptx")` takes PTX
-text directly and runs no compiler.
-
-- `gpu::buffer<T>` owns GPU memory, with `write` and `read`. `gpu::synchronize()` waits for all kernels.
-- A failed CUDA call throws `gpu::error`. CuMetal compiles the PTX at the first launch, so that is when errors in a `.ptx` file show.
-- Parameters have their C++ types: a host pointer and a `gpu::buffer` of another type are compile errors. So is a struct
-  whose fields the `.cu` file lays out differently, also in a buffer. A kernel without a C++ name (`extern "C"`, or `saxpy` instead of `_Z5saxpyfPKfPfj` in PTX) keeps only
-  the sizes: pointers are not told from 64-bit integers, nor what a pointer points to.
-- Instances of a kernel template are overloads. Those with the same parameters have their template arguments in the
-  name: `fill<float, 2>` is `fill_float_2`.
-- Structs in a `.ptx` file, and instances of struct templates, are compared by size only.
-- Textures, surfaces, streams and global variables are not supported.
-- The program loads `/opt/homebrew/opt/cumetal/lib/libcumetal.dylib`; set `FTLC_BRIDGE_CUMETAL` when compiling to use
-  another path.
-
 ## Limits
 
 - **It does not make FTLC produce dylibs.** The output is still an executable. A plugin cannot change FTLC's linker.
 - **It is not Objective-C++ in FTLC.** Clang compiles the `.mm` file, at clang's speed. The result is cached and rebuilt
   when the file, its flags, the toolchain or the contents of a header it includes change. A built dylib is never
   replaced, so programs compiled earlier keep theirs (a dylib copied to `FTLC_BRIDGE_OUT` is replaced).
-- FTLC's own `--cache` does not keep programs that import a bridge file.
+- FTLC's own `--cache` does not keep programs that import a bridge file or a `.cu` file.
 - Each call crosses a library boundary and is not inlined. Numbers, enums and pointers are passed in registers, up to
   eight of each kind; a signature with a struct or more parameters goes through a block in memory, which is slower.
 - A function pointer inside a struct, or passed as `void*`, is not converted: use a function pointer parameter.
@@ -123,11 +149,15 @@ them next to the executable:
 FTLC_BRIDGE_OUT=dist ./ftlc-bridge main.cpp -o dist/main
 ```
 
+This covers `.mm` and `.bridge.cpp` files. A program with CUDA kernels also needs CuMetal on the user's Mac: it loads
+`/opt/homebrew/opt/cumetal/lib/libcumetal.dylib`, or the path in `FTLC_BRIDGE_CUMETAL` when you compiled it.
+
 | Variable | Meaning |
 |---|---|
 | `FTLC_BRIDGE_OUT` | copy the dylibs here; the program looks for them in its own directory |
 | `FTLC_BRIDGE_CACHE` | cache directory (default `~/.cache/ftlc-bridge`) |
 | `FTLC_BRIDGE_CUMETALC` | CuMetal's compiler (default `/opt/homebrew/opt/cumetal/bin/cumetalc`) |
+| `FTLC_BRIDGE_CUMETAL` | CuMetal's library, which the program loads |
 | `FTLC_BRIDGE_CXX` | clang to use (default `/usr/bin/clang++`) |
 
 ## Alternatives
@@ -135,6 +165,8 @@ FTLC_BRIDGE_OUT=dist ./ftlc-bridge main.cpp -o dist/main
 These forks change the compiler itself: [rabbitpp](https://github.com/theojcw-source/rabbitpp) compiles Objective-C++
 natively, and [jwmcglynn/ftlc](https://github.com/jwmcglynn/ftlc) links dylibs and frameworks. Upstream tracks the subject
 in [#346](https://github.com/rysana-os/ftlc/issues/346) and [#861](https://github.com/rysana-os/ftlc/issues/861).
+
+For NVIDIA GPUs on x86-64 Linux, FTLC 0.6.0 has a CUDA compiler of its own, `ftlc-cuda`. It does not run on macOS.
 
 ## License
 
