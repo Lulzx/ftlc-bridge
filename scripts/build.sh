@@ -2,8 +2,8 @@
 # Builds ./ftlc-bridge: FTLC with the bridge plugin and the plugins FTLC ships.
 # Needs an installed ftlc (FTLC, the PATH, or ~/.ftlc/bin) of the version below.
 set -euo pipefail
-version=0.5.10
-sha256=e281a8ce6be3f282474c2cb309eddbc9dc972ac87c53f31184123847f52a3154
+version=0.5.11
+sha256=c3a8dedc0b24bfb62fa6a3dd051933301ee5fe2f2c17b2afc8ecb06fd8217325
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "build.sh: macOS on Apple silicon only" >&2; exit 1; }
 ftlc=$(command -v "${FTLC:-ftlc}" || command -v "$HOME/.ftlc/bin/ftlc") || {
     echo "build.sh: no ftlc: install it (https://rysana.com/ftlc) or set FTLC" >&2; exit 1; }

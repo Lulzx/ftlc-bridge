@@ -33,7 +33,7 @@ int main() {
 
 ## Build
 
-Needs macOS on Apple silicon, Xcode's command line tools, and FTLC 0.5.10.
+Needs macOS on Apple silicon, Xcode's command line tools, and FTLC 0.5.11.
 
 ```sh
 scripts/build.sh            # downloads FTLC's source, checks its SHA-256, writes ./ftlc-bridge
