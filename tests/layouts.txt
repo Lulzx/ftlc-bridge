@@ -1,0 +1,23 @@
+swapped|clang has 'y' at byte 0|struct S { int x, y; };|struct S { int y, x; };|S s
+pointer|clang has 'y' at byte 0|struct S { int x, y; };|struct S { int y, x; };|const S* s
+pointer2|clang has 'y' at byte 0|struct S { int x, y; };|struct S { int y, x; };|S** s
+float|clang has 'x' as 'float'|struct S { int x; };|struct S { float x; };|S s
+unsigned|clang has 'x' as 'unsigned int'|struct S { int x; };|struct S { unsigned x; };|S s
+address|clang has 'x' as 'int *'|struct S { long x; };|struct S { int* x; };|S s
+number|clang has 'x' as 'long'|struct S { int* x; };|struct S { long x; };|S s
+bool|clang has 'x' as 'bool'|struct S { char x; };|struct S { bool x; };|S s
+nested|clang has 'in.a' at byte 4|struct I { int b, a; }; struct S { int n; I in; };|struct I { int a, b; }; struct S { int n; I in; };|S s
+array|clang has 'in[0].a' at byte 0|struct I { int b, a; }; struct S { I in[3]; };|struct I { int a, b; }; struct S { I in[3]; };|S s
+elements|clang has 'v' as 'short[4]'|struct S { int v[2]; };|struct S { short v[4]; };|S s
+unnamed|clang has 'a' at byte 0|struct S { struct { int b, a; }; };|struct S { struct { int a, b; }; };|S s
+base|clang has 'a' at byte 0|struct B { int b, a; }; struct S : B {};|struct B { int a, b; }; struct S : B {};|S s
+alias|clang has 'a' at byte 0|typedef struct { int b, a; } S;|typedef struct { int a, b; } S;|S s
+size|has 20 bytes in clang|struct S { int a; };|struct S { int a; int b[4]; };|S s
+tail|has 24 bytes in clang|struct S { double a; int b; };|struct S { double a; int b; double c; };|S* s
+renamed||struct S { int x, y; };|struct S { int a, b; };|S s
+opaque||struct S;|struct S { int x, y; };|S* s
+private||class S { int x = 0, y = 0; };|class S { int x = 0, y = 0; };|S s
+list||struct S { S* next; int v; };|struct S { S* next; int v; };|S s
+bits||struct S { unsigned a : 3, : 2, b : 9; char c; };|struct S { unsigned a : 3, : 2, b : 9; char c; };|S s
+links||struct I { const char* s; I* up; }; struct S { I in; I* p; void (*f)(I*); };|struct I { const char* s; I* up; }; struct S { I in; I* p; void (*f)(I*); };|S s
+enum||enum class E : short { a }; enum F { b }; struct S { E e; F f; };|enum class E : short { a }; enum F { b }; struct S { E e; F f; };|S s

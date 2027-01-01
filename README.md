@@ -72,8 +72,10 @@ functions. FTLC's standard library lays its types out differently from Apple's, 
 - A function pointer inside a struct, or passed as `void*`, is not converted: use a function pointer parameter.
 - Do not let memory from one side be freed by the other, and do not pass `FILE*` across: there are two C libraries.
 - A C++ or Objective-C exception that leaves a `BRIDGE` function ends the program.
-- Structs are compared by the total size of the arguments when a function is called. Two definitions of equal size but
-  different fields are not detected.
+- Structs in a signature, also behind a pointer, are compared when the program is compiled: a field that has another
+  offset, size or kind of type in the other compiler is an error. Not compared: fields whose names differ, bit-field
+  positions, enum values, structs that a field points to, and the parameters of callbacks.
+- To use a struct as an opaque handle, only declare it (`struct Window;`) in the FTLC file.
 - The plugin uses FTLC's `import_module` attribute, which FTLC does not document for macOS, and an experimental plugin
   API. It is pinned to one FTLC version for that reason.
 

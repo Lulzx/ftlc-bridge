@@ -26,13 +26,17 @@ done < refusals.txt
 log=$("$ftlc" "$work/clang/main.cpp" -o "$work/x" 2>&1)
 [[ $log == *"bad.mm:2:12: error: clang:"* ]] && pass "clang error position" || fail "clang error position" "$log"
 
-# A struct the two compilers see differently stops the program instead of passing garbage.
-mkdir "$work/layout"
-printf 'struct S { int a;\n#ifdef __clang__\nint b[4];\n#endif\n};\n' > "$work/layout/s.h"
-printf '#include "s.h"\nBRIDGE int f(S s) { return s.a; }\n' > "$work/layout/f.mm"
-printf '#include "s.h"\n__import("f.mm");\nint main() { return f({1}); }\n' > "$work/layout/main.cpp"
-log=$("$ftlc" "$work/layout/main.cpp" -o "$work/layout/out" 2>&1 && "$work/layout/out" 2>&1); code=$?
-[ $code = 134 ] && [[ $log == *"lay out its arguments differently"* ]] && pass "layout guard" || fail "layout guard (exit $code)" "$log"
+# Structs that the two compilers see differently: name|expected error, empty if it builds|FTLC's|clang's|parameter.
+while IFS='|' read -r name want ours theirs param; do
+    d="$work/layout-$name"; mkdir "$d"
+    printf '#ifdef __clang__\n%s\n#else\n%s\n#endif\n' "$theirs" "$ours" > "$d/s.h"
+    printf '#include "s.h"\nBRIDGE int f(%s) { return 5; }\n' "$param" > "$d/f.mm"
+    printf '#include "s.h"\n__import("f.mm");\nint main() { return f({}) != 5; }\n' > "$d/main.cpp"
+    log=$("$ftlc" "$d/main.cpp" -o "$d/out" 2>&1 && "$d/out" 2>&1); code=$?
+    if [ -z "$want" ]; then [ $code = 0 ] && pass "layout $name" || fail "layout $name (exit $code)" "$log"
+    elif [ $code = 1 ] && [[ $log == *"$want"* ]] && [ ! -e "$d/out" ]; then pass "layout $name"
+    else fail "layout $name (exit $code)" "$log"; fi
+done < layouts.txt
 
 # A changed header, an unchanged rebuild, and a spy in place of clang to count compiles.
 mkdir "$work/c" && cd "$work/c" || exit 2

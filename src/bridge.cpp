@@ -27,7 +27,7 @@ namespace Ftl::Plugins::Bridge {
 
 using namespace Ftl::Plugin;
 
-constexpr const char* version = "2";
+constexpr const char* version = "3";
 
 // Compiled by both FTLC and clang: it defines the argument block.
 constexpr const char* shared = R"cc(
@@ -56,11 +56,22 @@ void run(R (*f)(A...), block<R, A...>& b, pack<>&, V&... v) {
 }
 template <class R, class... A, class T, class... U, class... V>
 void run(R (*f)(A...), block<R, A...>& b, pack<T, U...>& p, V&... v) { run(f, b, p.tail, v..., p.head); }
+template <class T> struct target { using type = T; };
+template <class T> struct target<T*> : target<T> {};
+template <class Tag, int I, class T> struct arg { T value; };
+template <class Tag, int I> struct arg<Tag, I, void> {};
+template <class T> constexpr auto size_of(int) -> decltype(sizeof(T)) { return sizeof(T); }
+template <class T> constexpr unsigned long size_of(...) { return 0; }  // incomplete, or an Objective-C object
+template <class Tag, int I, class... T> struct layouts { static constexpr unsigned long size = 0; };
+template <class Tag, int I, class T, class... U> struct layouts<Tag, I, T, U...> {
+    static constexpr unsigned long size = sizeof(arg<Tag, I, T>) + size_of<typename target<T>::type>(0) + layouts<Tag, I + 1, U...>::size;
+};
 template <class T> inline constexpr bool ok = by_value<T>;
 template <> inline constexpr bool ok<void> = true;
-template <class R, class... A> void ftlc_bridge_enter(R (*f)(A...), void* p, const char* name) {
+template <class Tag, class R, class... A> void ftlc_bridge_enter(R (*f)(A...), void* p, const char* name) {
     static_assert(ok<R> && (ok<A> && ...),
                   "a BRIDGE function passes numbers, pointers and plain structs only");
+    static_assert(layouts<Tag, 0, R, A...>::size + 1 != 0);
     auto& b = *static_cast<block<R, A...>*>(p);
     if (b.size != sizeof b) {
         std::fprintf(stderr, "ftlc-bridge: '%s': the two compilers lay out its arguments differently\n", name);
@@ -76,6 +87,27 @@ namespace ftlc_bridge {
 template <class R, class... A> void* wire(R (*f)(A...)) { return f ? (void*)__builtin_ftl_callback(f) : nullptr; }
 template <class R, class... A> void* wire(R (*f)(A...) noexcept) { return f ? (void*)__builtin_ftl_callback(f) : nullptr; }
 template <class T> T wire(T v) { return v; }
+template <class T> struct bare { using type = T; };
+template <class T> struct bare<const T> : bare<T> {};
+template <class T> struct bare<volatile T> : bare<T> {};
+template <class T> struct bare<const volatile T> : bare<T> {};
+template <class T> struct bare<T&> : bare<T> {};
+template <class T> struct target : bare<T> {};
+template <class T> struct target<T*> : target<typename bare<T>::type> {};
+template <class T> struct target<T* const> : target<typename bare<T>::type> {};
+template <class T> inline constexpr bool pointer = false;
+template <class T> inline constexpr bool pointer<T*> = true;
+// 'i', 'u', 'f', 'b' and 'p': a signed or unsigned integer, a floating-point number, a bool, a pointer, as clang has it.
+template <class T, char Kind, unsigned long Size> consteval bool like() {
+    using U = typename bare<T>::type;
+    if constexpr (sizeof(U) != Size || __is_class(U) || __is_union(U)) return false;
+    else if constexpr (__is_enum(U)) return Kind == 'i' || Kind == 'u';
+    else if constexpr (pointer<U>) return Kind == 'p';
+    else if constexpr (!requires { U(0.5); }) return false;
+    else if constexpr (__is_same(U, bool)) return Kind == 'b';
+    else if constexpr (U(0.5) != U(0)) return Kind == 'f';
+    else return Kind == (U(-1) < U(0) ? 'i' : 'u');
+}
 inline pack<> make() { return {}; }
 template <class T, class... U> pack<T, U...> make(T v, U... u) { return {v, make(u...)}; }
 }
@@ -219,13 +251,14 @@ bool read_functions(const FileIn& in, StringView code, Vec<Fn>& fns) {
 // ---- running clang -----------------------------------------------------------
 
 // No shell: arguments reach the program as they are. Output goes to `log`.
-int run(const Vec<String>& args, const String& cwd, String& output) {
+int run(const Vec<String>& args, const String& cwd, String& output, const String& out_file = {}) {
     int fds[2];
     if (pipe(fds)) return 127;
     fcntl(fds[0], F_SETFD, FD_CLOEXEC);
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    if (out_file.empty()) posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+    else posix_spawn_file_actions_addopen(&fa, 1, out_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
     posix_spawn_file_actions_adddup2(&fa, fds[1], 2);
     posix_spawn_file_actions_addclose(&fa, fds[1]);
     if (!cwd.empty()) posix_spawn_file_actions_addchdir_np(&fa, cwd.c_str());
@@ -419,6 +452,193 @@ String toolchain(const String& cxx) {
     return s;
 }
 
+// ---- comparing structs -------------------------------------------------------
+
+// What clang's -fdump-record-layouts-canonical prints for one struct:
+//          0 | struct Line
+//          0 |   struct Point from
+//          0 |     int x
+//     8:0-2 |   unsigned int kind
+struct Member {
+    String type, name;
+    u64 offset = 0;
+    int depth = 0;
+    bool bits = false;
+};
+struct Record {
+    u64 size = 0;
+    Vec<Member> members;
+};
+using Records = UnorderedMap<String, Record>;
+
+bool number(StringView s, usize& i, u64& n) {
+    usize b = i;
+    for (n = 0; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) n = n * 10 + u64(s[i] - '0');
+    return i > b;
+}
+
+Records read_records(StringView dump) {
+    Records all;
+    String title;
+    Record now;
+    for (usize i = 0; i < dump.size();) {
+        usize e = min(dump.find("\n", i), dump.size());
+        StringView line = dump.substr(i, e - i);
+        i = e + 1;
+        usize bar = line.find(" | ");
+        if (bar == StringView::npos) continue;
+        StringView at = trim(line.substr(0, bar)), text = line.substr(bar + 3);
+        if (at.empty()) {
+            usize n = text.find("[sizeof=");
+            if (n == StringView::npos) continue;
+            number(text, n += 8, now.size);
+            if (!title.empty()) all[title] = now;
+            title = String(), now = {};
+            continue;
+        }
+        Member m;
+        usize k = 0;
+        if (!number(at, k, m.offset)) continue;
+        m.bits = k < at.size();
+        while (k = usize(m.depth) * 2, k < text.size() && text[k] == ' ') ++m.depth;
+        text = text.substr(k);
+        bool base = false;
+        for (StringView note : {" (empty)", " (base)", " (primary base)", " (virtual base)"})
+            if (text.ends_with(note)) text = text.substr(0, text.size() - note.size()), base = true;
+        if (m.depth == 0) {
+            title = String(trim(text)), now = {};
+            continue;
+        }
+        usize gap = base ? StringView::npos : text.rfind(" ");
+        m.type = String(trim(text.substr(0, gap)));
+        if (gap != StringView::npos) m.name = String(text.substr(gap + 1));
+        // An unnamed struct is printed as `struct S::(unnamed at file:1:2) `.
+        if (m.name.find(")") != String::npos) m.type = String(trim(text)), m.name = String();
+        now.members.push_back(m);
+    }
+    return all;
+}
+
+// A scalar as `like` takes it, or an empty string for enums and types it does not know.
+String scalar(StringView t) {
+    if (t.ends_with("*") || t.find("(*)") != StringView::npos) return "'p', 8";
+    struct { const char* name; const char* like; } const known[] = {
+        {"_Bool", "'b', 1"}, {"bool", "'b', 1"}, {"char", "'i', 1"}, {"signed char", "'i', 1"}, {"unsigned char", "'u', 1"},
+        {"short", "'i', 2"}, {"unsigned short", "'u', 2"}, {"int", "'i', 4"}, {"unsigned int", "'u', 4"}, {"long", "'i', 8"},
+        {"unsigned long", "'u', 8"}, {"long long", "'i', 8"}, {"unsigned long long", "'u', 8"}, {"float", "'f', 4"}, {"double", "'f', 8"}};
+    for (const auto& k : known)
+        if (t == k.name) return k.like;
+    return {};
+}
+
+StringView unqualified(StringView t) {
+    for (bool again = true; again;) {
+        again = false;
+        t = trim(t);
+        for (StringView q : {"const ", "volatile "})
+            if (t.starts_with(q)) t = t.substr(q.size()), again = true;
+        for (StringView q : {"*const", "*volatile", "*restrict", "*__restrict"})
+            if (t.ends_with(q)) t = t.substr(0, t.size() - q.size() + 1), again = true;
+    }
+    return t;
+}
+
+struct Checks {
+    const Records& records;
+    String prefix, code;
+    UnorderedMap<String, String> made;
+
+    void expect(const String& path, const String& test, const String& what) {
+        code += "    if constexpr (requires(T& v) { v." + path + "; })\n      static_assert(" + test + ", " + cxx_string(what) + ");\n";
+    }
+    void members(const Record& r, const String& title, const String& path, u64 base) {
+        // Names of the enclosing members by depth; an unnamed struct or a base adds none.
+        Vec<String> in{path};
+        for (const Member& m : r.members) {
+            while (in.size() > usize(m.depth)) in.pop_back();
+            String name = m.name;
+            StringView type = unqualified(m.type), element = type;
+            String first;
+            u64 count = 1;
+            if (usize b = type.find("["); b != StringView::npos && type.ends_with("]") && !name.empty()) {
+                element = unqualified(type.substr(0, b));
+                for (usize k = b; k < type.size() && type[k] == '['; ++k) {
+                    u64 n = 0;
+                    if (!number(type, ++k, n)) break;
+                    count *= n, first += "[0]";
+                }
+            }
+            String full = in.back() + name;
+            in.push_back(name.empty() ? in.back() : full + ".");
+            if (name.empty() || m.bits) continue;
+            String shown = "'" + title + "' differs between the two compilers: clang has '" + full + "' ";
+            expect(full, "__builtin_offsetof(T, " + full + ") == " + std::to_string(base + m.offset),
+                   shown + "at byte " + std::to_string(base + m.offset));
+            auto nested = records.find(String(element));
+            if (nested != records.end()) {
+                expect(full, "sizeof(static_cast<T*>(nullptr)->" + full + ") == " + std::to_string(count * nested->second.size),
+                       shown + "with " + std::to_string(count * nested->second.size) + " bytes");
+                if (count && !first.empty()) members(nested->second, title, full + first + ".", base + m.offset);
+            } else if (String want = scalar(element); !want.empty() && count) {
+                String value = "static_cast<T*>(nullptr)->" + full;
+                expect(full, "sizeof(" + value + ") == " + std::to_string(count) + " * sizeof(" + value + first
+                                 + ") && ftlc_bridge::like<decltype((" + value + first + ")), " + want + ">()",
+                       shown + "as '" + (m.type == "_Bool" ? String("bool") : m.type) + "'");
+            }
+        }
+    }
+    // The name of a template that checks a type against a struct of clang's.
+    String of(const String& title) {
+        if (auto it = made.find(title); it != made.end()) return it->second;
+        const Record& r = records.find(title)->second;
+        String name = prefix + std::to_string(made.size());
+        made[title] = name;
+        code += "template <class T> consteval bool " + name + "() {\n  if constexpr (requires { sizeof(T); }) {\n";
+        members(r, title, {}, 0);
+        code += "    static_assert(sizeof(T) == " + std::to_string(r.size) + ", "
+            + cxx_string("'" + title + "' has " + std::to_string(r.size) + " bytes in clang and another size here") + ");\n"
+              "  }\n  return true;\n}\n";
+        return name;
+    }
+    // The checks a function's wrapper makes: `names` are FTLC's types, in the order of clang's `arg<tag, i, T>`.
+    String of(const Vec<String>& names, const String& tag, bool& found) {
+        String asserts;
+        for (usize i = 0; i < names.size(); ++i) {
+            String start = "struct ftlc_bridge::arg<struct " + tag + ", " + std::to_string(i) + ", ";
+            for (const auto& [title, r] : records) {
+                if (!title.starts_with(start)) continue;
+                found = true;
+                if (r.members.empty()) break;
+                StringView t = unqualified(r.members[0].type);
+                while (t.ends_with("*")) t = unqualified(t.substr(0, t.size() - 1));
+                if (records.find(String(t)) != records.end())
+                    asserts += "  static_assert(" + of(String(t)) + "<typename ftlc_bridge::target<" + names[i] + ">::type>());\n";
+                break;
+            }
+        }
+        return asserts;
+    }
+};
+
+// For each function, the templates its checks need and the checks, each ended by a zero byte. Empty when clang
+// printed no layouts.
+String layout_checks(const Vec<Fn>& fns, const String& tag, StringView dump) {
+    Records records = read_records(dump);
+    Checks checks{records, "ftlc_bridge_same_" + tag + "_", {}, {}};
+    String all;
+    for (const Fn& f : fns) {
+        Vec<String> names{f.result};
+        for (const String& a : split([&] { String s = f.args; for (char& c : s) if (c == ',') c = ' '; return s; }()))
+            names.push_back("decltype(" + a + ")");
+        bool found = false;
+        checks.code = String();
+        String asserts = checks.of(names, "ftlc_bridge_tag_" + f.name, found);
+        if (!found) return {};
+        all += checks.code, all += '\0', all += asserts, all += '\0';
+    }
+    return all;
+}
+
 // clang's errors, at their place when they are in the imported file.
 void report(const FileIn& in, const String& path, StringView log) {
     bool any = false;
@@ -471,21 +691,21 @@ void provide(const FileIn& in, Out& out) {
         + "#define BRIDGE\n#include " + cxx_string(path) + "\n";
     for (const Fn& f : fns)
         glue += "extern \"C\" __attribute__((visibility(\"default\"))) void ftlc_bridge_" + tag + "_" + f.name
-            + "(void* ftlc_bridge_p) noexcept { ftlc_bridge::ftlc_bridge_enter(&::" + f.name + ", ftlc_bridge_p, \"" + f.name + "\"); }\n";
+            + "(void* ftlc_bridge_p) noexcept { ftlc_bridge::ftlc_bridge_enter<struct ftlc_bridge_tag_" + f.name + ">(&::" + f.name + ", ftlc_bridge_p, \"" + f.name + "\"); }\n";
 
     String key = String(version) + "\n" + toolchain(cxx) + "\n" + ship + "\n" + glue + String(in.bytes);
     for (const String& f : flags) key += "\n" + f;
     // A dylib's directory is named after the headers it was built from, so a built one never changes: programs
     // compiled earlier keep the library they were compiled with.
-    String home = cache + "/" + hash(key), list = home + "/headers", headers, known;
+    String home = cache + "/" + hash(key), list = home + "/headers", headers, known, checks;
     read_file(list, headers), known = headers;
     String id = contents(headers), lib = home + "/" + id + "/" + file;
-    bool built_before = !id.empty() && !access(lib.c_str(), R_OK);
+    bool built_before = !id.empty() && !access(lib.c_str(), R_OK) && !access((home + "/" + id + "/checks").c_str(), R_OK);
 
     if (!built_before) {
         char pid[24];
         std::snprintf(pid, sizeof pid, ".%d", int(getpid()));
-        String temp = home + "/build" + pid, source = temp + ".mm", dep = temp + ".d", built = temp + ".dylib";
+        String temp = home + "/build" + pid, source = temp + ".mm", dep = temp + ".d", dump = temp + ".txt", built = temp + ".dylib";
         if (!make_dirs(home) || !write_file(source, glue)) return in.error(0, "cannot write to " + home);
         // LLVM's headers do not compile as Objective-C++, so only .mm files are.
         bool objc = path.ends_with(".mm");
@@ -493,18 +713,23 @@ void provide(const FileIn& in, Out& out) {
         if (objc) cmd.push_back("-fobjc-arc");
         for (const String& f : flags) cmd.push_back(f);
         for (const String& f : Vec<String>{"-fvisibility=hidden", "-shared", "-x", objc ? "objective-c++" : "c++", source, "-MD", "-MF", dep,
+                                           "-Xclang", "-fdump-record-layouts-canonical",
                                            "-fno-color-diagnostics", "-fno-caret-diagnostics", "-install_name",
                                            ship.empty() ? file : "@executable_path/" + file,
                                            "-o", built})
             cmd.push_back(f);
         String log;
-        int failed = run(cmd, dir, log);
+        int failed = run(cmd, dir, log, dump);
         if (!failed) {
             headers = headers_of(dep, dir, source), id = contents(headers), lib = home + "/" + id + "/" + file;
-            if (id.empty() || !make_dirs(home + "/" + id) || (access(lib.c_str(), R_OK) && std::rename(built.c_str(), lib.c_str())))
+            String layouts, kept = home + "/" + id + "/checks";
+            if (!read_file(dump, layouts) || (checks = layout_checks(fns, tag, layouts)).empty())
+                failed = -1, log = "'" + cxx + "' does not print struct layouts (-fdump-record-layouts-canonical)";
+            else if (id.empty() || !make_dirs(home + "/" + id) || !write_file(kept + pid, checks)
+                || std::rename((kept + pid).c_str(), kept.c_str()) || (access(lib.c_str(), R_OK) && std::rename(built.c_str(), lib.c_str())))
                 failed = -1, log = "cannot write to " + home;
         }
-        for (const String& f : {source, dep, built}) unlink(f.c_str());
+        for (const String& f : {source, dep, dump, built}) unlink(f.c_str());
         if (failed) return report(in, path, log);
     }
     if (headers != known) {
@@ -521,17 +746,25 @@ void provide(const FileIn& in, Out& out) {
             return in.error(0, "cannot write " + to);
     }
 
+    checks = String();
+    if (!read_file(home + "/" + id + "/checks", checks)) return in.error(0, "cannot read " + home);
+    usize next = 0;
+    auto take = [&] {
+        usize b = next, e = min(checks.find('\0', b), checks.size());
+        next = e + 1;
+        return checks.substr(min(b, checks.size()), e - min(b, e));
+    };
     for (const Fn& f : fns) {
         String sym = "ftlc_bridge_" + tag + "_" + f.name;
-        String wired, types;
+        String wired, types, templates = take(), asserts = take();
         for (const String& a : split([&] { String s = f.args; for (char& c : s) if (c == ',') c = ' '; return s; }())) {
             wired += (wired.empty() ? "" : ", ") + String("ftlc_bridge::wire(") + a + ")";
             types += ", decltype(ftlc_bridge::wire(" + a + "))";
         }
         bool none = f.result == "void";
-        out.code("extern \"C\" __attribute__((import_module(" + cxx_string(install) + "), import_name(\"" + sym + "\"))) void "
+        out.code(templates + "extern \"C\" __attribute__((import_module(" + cxx_string(install) + "), import_name(\"" + sym + "\"))) void "
                      + sym + "(void*);\n"
-                 "inline " + f.result + " " + f.name + "(" + f.params + ") {\n"
+                 "inline " + f.result + " " + f.name + "(" + f.params + ") {\n" + asserts +
                  "  using ftlc_bridge_block = ftlc_bridge::block<" + f.result + types + ">;\n"
                  "  alignas(ftlc_bridge_block) unsigned char ftlc_bridge_raw[sizeof(ftlc_bridge_block)];\n"
                  "  auto* ftlc_bridge_b = reinterpret_cast<ftlc_bridge_block*>(ftlc_bridge_raw);\n"
