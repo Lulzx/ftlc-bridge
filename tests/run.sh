@@ -134,6 +134,11 @@ if [ -e $cumetal/lib/libcumetal.dylib ]; then
     a=$(build) b=$(build) n1=$(wc -l < "$work/cucount"); touch -r inc/b.h stamp; echo '#define VALUE 2' > inc/b.h; touch -r stamp inc/b.h
     c=$(build) n2=$(wc -l < "$work/cucount"); echo '#define VALUE 1' > inc/b.h; d=$(build) n3=$(wc -l < "$work/cucount")
     [ "$a$b$c$d" = 1121 ] && [ $((n1)) = 1 ] && [ $((n2)) = 2 ] && [ $((n3)) = 2 ] && pass "cu cache" || fail "cu cache" "$a $b $c $d, compiles $n1 $n2 $n3"
+    # Builds share a wrapper script in the cache; a damaged one is replaced.
+    echo '#define VALUE 3' > inc/b.h; a=$(FTLC_BRIDGE_CACHE=$work/cuw build)
+    for f in "$work"/cuw/clang-*.sh; do echo 'exit 9' > "$f"; done
+    echo '#define VALUE 4' > inc/b.h; b=$(FTLC_BRIDGE_CACHE=$work/cuw build)
+    [ "$a$b" = 34 ] && pass "cu wrapper script" || fail "cu wrapper script" "$a $b"
     printf '#include <cuda_runtime.h>\n__global__ void k(int* p) {\n  *p = oops;\n}\n' > k.cu; log=$(build)
     [[ $log == *"k.cu:3:8: error:"*oops* ]] && pass "cu error position" || fail "cu error position" "$log"
     printf '// bridge: -Xcompiler\n__global__ void k() {}\n' > k.cu; log=$(build)

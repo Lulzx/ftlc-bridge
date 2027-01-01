@@ -520,12 +520,6 @@ void declare(const FileIn& in, Out& out, StringView ptx, bool from_cuda, const B
 
 // ---- CUDA source ---------------------------------------------------------------
 
-String quote(StringView s) {
-    String o = "'";
-    for (char c : s) c == '\'' ? o += "'\\''" : o += c;
-    return o + "'";
-}
-
 // The clang that cumetalc would use.
 String find_clang() {
     for (const char* name : {"CUMETAL_CUDA_CLANG", "CUMETAL_CLANG"})
@@ -572,16 +566,21 @@ bool compile(const FileIn& in, String& ptx, String& layouts) {
     };
     if (id.empty() || !Bridge::read_file(home + "/" + id + ".ptx", ptx) || !Bridge::read_file(home + "/" + id + ".layouts", layouts)) {
         // cumetalc runs clang through a script that also asks for the headers it reads and the layouts of structs.
-        String base = home + "/build." + std::to_string(getpid()), script = base + ".sh", out = base + ".ptx", dep = base + ".d",
-               dump = base + ".txt", log;
+        // macOS spends 0.4 s on the first run of a new script, so all builds share one and get their paths from the
+        // environment, which env sets for this process alone.
+        StringView text = "#!/bin/sh\ncase \" $* \" in\n*' --cuda-device-only '*) exec \"$FTLC_BRIDGE_CLANG\" \"$@\""
+                          " -Xclang -fdump-record-layouts-canonical -MD -MF \"$FTLC_BRIDGE_DEP\" > \"$FTLC_BRIDGE_DUMP\" ;;\n"
+                          "esac\nexec \"$FTLC_BRIDGE_CLANG\" \"$@\"\n";
+        String base = home + "/build." + std::to_string(getpid()), script = cache + "/clang-" + Bridge::hash(text) + ".sh",
+               out = base + ".ptx", dep = base + ".d", dump = base + ".txt", temp = base + ".sh", log, old;
         ptx = String(), layouts = String();
-        if (!Bridge::make_dirs(home)
-            || !Bridge::write_file(script, "#!/bin/sh\ncase \" $* \" in\n*' --cuda-device-only '*) exec " + quote(clang)
-                                               + " \"$@\" -Xclang -fdump-record-layouts-canonical -MD -MF " + quote(dep) + " > " + quote(dump)
-                                               + " ;;\nesac\nexec " + quote(clang) + " \"$@\"\n")
-            || chmod(script.c_str(), 0755))
-            return in.error(0, "cannot write to " + home), false;
-        Vec<String> cmd = {tool, path, "--emit", "ptx", "-o", out, "--overwrite", "--cuda-clang", script};
+        if (!Bridge::make_dirs(home)) return in.error(0, "cannot write to " + home), false;
+        if (!Bridge::read_file(script, old) || old != text || access(script.c_str(), X_OK)) {
+            if (!Bridge::write_file(temp, text) || chmod(temp.c_str(), 0755) || std::rename(temp.c_str(), script.c_str()))
+                return in.error(0, "cannot write to " + cache), false;
+        }
+        Vec<String> cmd = {"/usr/bin/env", "FTLC_BRIDGE_CLANG=" + clang, "FTLC_BRIDGE_DEP=" + dep, "FTLC_BRIDGE_DUMP=" + dump,
+                           tool, path, "--emit", "ptx", "-o", out, "--overwrite", "--cuda-clang", script};
         for (const String& f : flags) cmd.push_back(f);
         int failed = Bridge::run(cmd, dir, log);
         if (!failed) {
@@ -590,7 +589,7 @@ bool compile(const FileIn& in, String& ptx, String& layouts) {
                 || !store(id + ".ptx", ptx))
                 failed = -1, log = "cannot write to " + home;
         }
-        for (const String& f : {script, out, dep, dump}) unlink(f.c_str());
+        for (const String& f : {out, dep, dump}) unlink(f.c_str());
         if (failed) return Bridge::report(in, path, log), false;
     }
     if (headers != known && !store("headers", headers)) return in.error(0, "cannot write to " + home), false;
