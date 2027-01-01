@@ -9,6 +9,7 @@
 // limits on imported parameters do not apply.
 
 #include "plugin/plugin.h"
+#include "support/track.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -26,7 +27,7 @@ namespace Ftl::Plugins::Bridge {
 
 using namespace Ftl::Plugin;
 
-constexpr const char* version = "1";
+constexpr const char* version = "2";
 
 // Compiled by both FTLC and clang: it defines the argument block.
 constexpr const char* shared = R"cc(
@@ -57,7 +58,7 @@ template <class R, class... A, class T, class... U, class... V>
 void run(R (*f)(A...), block<R, A...>& b, pack<T, U...>& p, V&... v) { run(f, b, p.tail, v..., p.head); }
 template <class T> inline constexpr bool ok = by_value<T>;
 template <> inline constexpr bool ok<void> = true;
-template <class R, class... A> void enter(R (*f)(A...), void* p, const char* name) {
+template <class R, class... A> void ftlc_bridge_enter(R (*f)(A...), void* p, const char* name) {
     static_assert(ok<R> && (ok<A> && ...),
                   "a BRIDGE function passes numbers, pointers and plain structs only");
     auto& b = *static_cast<block<R, A...>*>(p);
@@ -350,17 +351,19 @@ String hash(StringView s) {
     return buf;
 }
 
+// Changes whenever the file does: unlike the modification time, nothing can set the change time back.
 String stamp(const String& path) {
     struct stat st;
     if (stat(path.c_str(), &st)) return {};
-    char buf[80];
-    std::snprintf(buf, sizeof buf, "%lld %lld.%09ld ", static_cast<long long>(st.st_size),
-                  static_cast<long long>(st.st_mtim.tv_sec), static_cast<long>(st.st_mtim.tv_nsec));
+    char buf[120];
+    std::snprintf(buf, sizeof buf, "%llu:%lld:%lld.%09ld:%lld.%09ld", static_cast<unsigned long long>(st.st_ino),
+                  static_cast<long long>(st.st_size), static_cast<long long>(st.st_mtim.tv_sec), static_cast<long>(st.st_mtim.tv_nsec),
+                  static_cast<long long>(st.st_ctim.tv_sec), static_cast<long>(st.st_ctim.tv_nsec));
     return buf;
 }
 
-// The headers clang read, as `size mtime path` lines: a hit needs all unchanged.
-String stamps_of(const String& depfile, const String& dir, const String& glue) {
+// The headers clang read, as `stamp hash path` lines with the first two still empty.
+String headers_of(const String& depfile, const String& dir, const String& glue) {
     String text, out, path;
     if (!read_file(depfile, text)) return {};
     usize i = text.find(": ");
@@ -369,7 +372,7 @@ String stamps_of(const String& depfile, const String& dir, const String& glue) {
         if (path == glue) path = String();  // deleted after the build; the key covers it
         if (path.empty()) return;
         if (path[0] != '/') path = dir + "/" + path;
-        out += stamp(path) + path + "\n", path = String();
+        out += "- - " + path + "\n", path = String();
     };
     for (i += 2; i < text.size(); ++i) {
         if (text[i] == '\\' && i + 1 < text.size()) {
@@ -383,17 +386,37 @@ String stamps_of(const String& depfile, const String& dir, const String& glue) {
     return out;
 }
 
-bool fresh(const String& stamps) {
-    String text;
-    if (!read_file(stamps, text) || text.empty()) return false;
-    for (usize i = 0; i < text.size();) {
-        usize e = min(text.find("\n", i), text.size());
-        StringView line = StringView(text).substr(i, e - i);
+// Brings the lines up to date, reading only files whose stamp changed, and returns a name for what
+// the headers contain now. Empty when there is no list or a header is gone.
+String contents(String& headers) {
+    String out, all;
+    for (usize i = 0; i < headers.size();) {
+        usize e = min(headers.find("\n", i), headers.size());
+        StringView line = StringView(headers).substr(i, e - i);
         i = e + 1;
         usize a = line.find(" "), b = a == StringView::npos ? a : line.find(" ", a + 1);
-        if (b == StringView::npos || stamp(String(line.substr(b + 1))) != line.substr(0, b + 1)) return false;
+        if (b == StringView::npos) return {};
+        String path(line.substr(b + 1)), now = stamp(path), sum(line.substr(a + 1, b - a - 1)), bytes;
+        if (now.empty()) return {};
+        if (now != line.substr(0, a)) {
+            if (!read_file(path, bytes)) return {};
+            sum = hash(bytes);
+        }
+        out += now + " " + sum + " " + path + "\n", all += sum + " " + path + "\n";
     }
-    return true;
+    headers = out;
+    return all.empty() ? String() : hash(all);
+}
+
+// What selects the compiler and SDK behind /usr/bin/clang++, and where they look for files.
+String toolchain(const String& cxx) {
+    String s = cxx + " " + stamp(cxx);
+    char real[4096];
+    if (realpath("/var/db/xcode_select_link", real)) s += String("\n") + real;
+    for (const char* name : {"DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "CPATH", "CPLUS_INCLUDE_PATH",
+                             "OBJCPLUS_INCLUDE_PATH", "LIBRARY_PATH"})
+        s += String("\n") + name + "=" + env(name);
+    return s;
 }
 
 // clang's errors, at their place when they are in the imported file.
@@ -424,6 +447,8 @@ void provide(const FileIn& in, Out& out) {
 #ifndef FTL_OS_MACOS
     return in.error(0, "ftlc-bridge works on macOS only");
 #endif
+    // FTLC's own cache would not see a changed header, nor copy the dylib to FTLC_BRIDGE_OUT.
+    Track::uncacheable("a bridge file");
     char real[4096];
     if (!realpath(String(in.path).c_str(), real)) return in.error(0, "cannot find the imported file's full path");
     String path = real, dir = path.substr(0, path.rfind("/")), base = path.substr(dir.size() + 1);
@@ -441,18 +466,23 @@ void provide(const FileIn& in, Out& out) {
     if (cache[0] != '/') return in.error(0, "FTLC_BRIDGE_CACHE must be an absolute path");
 
     String tag = hash(path).substr(0, 8), file = "lib" + base + "-" + tag + ".dylib";
-    String glue = "// Generated by ftlc-bridge.\n#define BRIDGE\n#include <new>\n#include " + cxx_string(path) + "\n"
-        + shared + clang_side;
+    // The templates come first, so that macros of the imported file cannot change them.
+    String glue = String("// Generated by ftlc-bridge.\n#include <new>\n") + shared + clang_side
+        + "#define BRIDGE\n#include " + cxx_string(path) + "\n";
     for (const Fn& f : fns)
         glue += "extern \"C\" __attribute__((visibility(\"default\"))) void ftlc_bridge_" + tag + "_" + f.name
-            + "(void* p) noexcept { ftlc_bridge::enter(&::" + f.name + ", p, \"" + f.name + "\"); }\n";
+            + "(void* ftlc_bridge_p) noexcept { ftlc_bridge::ftlc_bridge_enter(&::" + f.name + ", ftlc_bridge_p, \"" + f.name + "\"); }\n";
 
-    String key = String(version) + "\n" + cxx + "\n" + ship + "\n" + glue + String(in.bytes);
+    String key = String(version) + "\n" + toolchain(cxx) + "\n" + ship + "\n" + glue + String(in.bytes);
     for (const String& f : flags) key += "\n" + f;
-    String home = cache + "/" + hash(key), lib = home + "/" + file, stamps = home + "/stamps";
-    String install = ship.empty() ? lib : "@executable_path/" + file;
+    // A dylib's directory is named after the headers it was built from, so a built one never changes: programs
+    // compiled earlier keep the library they were compiled with.
+    String home = cache + "/" + hash(key), list = home + "/headers", headers, known;
+    read_file(list, headers), known = headers;
+    String id = contents(headers), lib = home + "/" + id + "/" + file;
+    bool built_before = !id.empty() && !access(lib.c_str(), R_OK);
 
-    if (access(lib.c_str(), R_OK) || !fresh(stamps)) {
+    if (!built_before) {
         char pid[24];
         std::snprintf(pid, sizeof pid, ".%d", int(getpid()));
         String temp = home + "/build" + pid, source = temp + ".mm", dep = temp + ".d", built = temp + ".dylib";
@@ -463,17 +493,27 @@ void provide(const FileIn& in, Out& out) {
         if (objc) cmd.push_back("-fobjc-arc");
         for (const String& f : flags) cmd.push_back(f);
         for (const String& f : Vec<String>{"-fvisibility=hidden", "-shared", "-x", objc ? "objective-c++" : "c++", source, "-MD", "-MF", dep,
-                                           "-fno-color-diagnostics", "-fno-caret-diagnostics", "-install_name", install,
+                                           "-fno-color-diagnostics", "-fno-caret-diagnostics", "-install_name",
+                                           ship.empty() ? file : "@executable_path/" + file,
                                            "-o", built})
             cmd.push_back(f);
         String log;
         int failed = run(cmd, dir, log);
-        if (!failed && (!write_file(stamps + pid, stamps_of(dep, dir, source)) || std::rename(built.c_str(), lib.c_str())
-                        || std::rename((stamps + pid).c_str(), stamps.c_str())))
-            failed = -1, log = "cannot write to " + home;
+        if (!failed) {
+            headers = headers_of(dep, dir, source), id = contents(headers), lib = home + "/" + id + "/" + file;
+            if (id.empty() || !make_dirs(home + "/" + id) || (access(lib.c_str(), R_OK) && std::rename(built.c_str(), lib.c_str())))
+                failed = -1, log = "cannot write to " + home;
+        }
         for (const String& f : {source, dep, built}) unlink(f.c_str());
         if (failed) return report(in, path, log);
     }
+    if (headers != known) {
+        char temp[24];
+        std::snprintf(temp, sizeof temp, ".%d", int(getpid()));
+        if (!write_file(list + temp, headers) || std::rename((list + temp).c_str(), list.c_str()))
+            return in.error(0, "cannot write to " + home);
+    }
+    String install = ship.empty() ? lib : "@executable_path/" + file;
     if (!ship.empty()) {
         String bytes, to = ship + "/" + file, temp = to + ".new";
         if (!read_file(lib, bytes) || !make_dirs(ship) || !write_file(temp, bytes) || chmod(temp.c_str(), 0755)

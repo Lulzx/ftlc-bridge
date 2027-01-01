@@ -46,6 +46,27 @@ echo '#define VALUE 22' > value.h
 c=$(build) n2=$(wc -l < "$work/count")
 [ "$a$b$c" = 1122 ] && [ $((n1)) = 1 ] && [ $((n2)) = 2 ] && pass "cache" || fail "cache" "values $a $b $c, compiles $n1 $n2"
 
+# A program compiled before a header changed keeps the library it was compiled with, and the old header hits again.
+echo '#define VALUE 1' > value.h; build > /dev/null; cp v before; n1=$(wc -l < "$work/count")
+echo '#define VALUE 22' > value.h; c=$(build) n2=$(wc -l < "$work/count")
+[ "$(./before)$c" = 122 ] && [ $((n1)) = 2 ] && [ $((n2)) = 2 ] && pass "old program" || fail "old program" "$(./before) $c, compiles $n1 $n2"
+
+# A header of the same size with its old modification time.
+touch -r value.h stamp; echo '#define VALUE 33' > value.h; touch -r stamp value.h
+c=$(build); [ "$c" = 33 ] && pass "kept time" || fail "kept time" "$c"
+
+# FTLC's own cache must not hide a changed header.
+outer() { FTLC_NOCACHE=0 FTLC_CACHE_DIR=$work/outer "$ftlc" --cache main.cpp -o v && ./v; }
+a=$(outer); echo '#define VALUE 44' > value.h; b=$(outer)
+[ "$a$b" = 3344 ] && pass "ftlc --cache" || fail "ftlc --cache" "$a $b"
+echo '#define VALUE 22' > value.h
+
+# Macros of the imported file do not reach the generated code.
+mkdir "$work/macros"
+printf '#define V 5\n#define R 1\n#define A 2\n#define T 3\n#define U 4\n#define p 6\n#define enter 7\nBRIDGE int f(int x) { return x + V + p; }\n' > "$work/macros/f.mm"
+printf '#define V 5\n#define T 3\n#define A 2\n__import("f.mm");\nint main() { return f(1) != 12; }\n' > "$work/macros/main.cpp"
+log=$("$ftlc" "$work/macros/main.cpp" -o "$work/macros/out" 2>&1 && "$work/macros/out" 2>&1) && pass "macros" || fail "macros" "$log"
+
 # A program shipped with its library works after both are moved.
 FTLC_BRIDGE_OUT=$work/c/dist "$ftlc" main.cpp -o dist/v 2>&1 || { mkdir -p dist; FTLC_BRIDGE_OUT=$work/c/dist "$ftlc" main.cpp -o dist/v; }
 mv dist "$work/moved" && rm -rf "$work/cache"

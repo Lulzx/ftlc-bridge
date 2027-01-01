@@ -65,7 +65,9 @@ functions. FTLC's standard library lays its types out differently from Apple's, 
 
 - **It does not make FTLC produce dylibs.** The output is still an executable. A plugin cannot change FTLC's linker.
 - **It is not Objective-C++ in FTLC.** Clang compiles the `.mm` file, at clang's speed. The result is cached and rebuilt
-  when the file, its flags or a header it includes changes.
+  when the file, its flags, the toolchain or the contents of a header it includes change. A built dylib is never
+  replaced, so programs compiled earlier keep theirs (a dylib copied to `FTLC_BRIDGE_OUT` is replaced).
+- FTLC's own `--cache` does not keep programs that import a bridge file.
 - Each call crosses a library boundary and is not inlined.
 - A function pointer inside a struct, or passed as `void*`, is not converted: use a function pointer parameter.
 - Do not let memory from one side be freed by the other, and do not pass `FILE*` across: there are two C libraries.
