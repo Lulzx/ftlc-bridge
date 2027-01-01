@@ -23,6 +23,7 @@ template __global__ void fill<int, 1>(int*, int);
 template __global__ void fill<float, 2>(float*, float);
 template __global__ void fill<float, 3>(float*, float);
 namespace math { __global__ void apply(int* p, Op op, short by, bool on) { if (on) p[threadIdx.x] = op == kMul ? p[threadIdx.x] * by : p[threadIdx.x] + by; } }
+__global__ void move(Point* p, const geo::Box* b, geo::Box c) { int i = threadIdx.x; p[i].x += b->to.y; p[i].id = c.from.id + b->tag[3]; }
 __global__ void seven(int* p) { *p = SEVEN; }
 // The host code of a CUDA program is not used.
 int main() { int* p; cudaMalloc(&p, 4); seven<<<1, 1>>>(p); std::printf("host\n"); }

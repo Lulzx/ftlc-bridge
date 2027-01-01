@@ -23,6 +23,12 @@ int main() {
     CHECK(ints.read()[63] == 4);
     fill_float_3(one, all, out, 1.5f);
     CHECK(out.read()[63] == 4.5f);
+    std::vector<Point> points(64, Point{1, 2, 3});
+    geo::Box box{{1, 2, 40}, {3, 4, 5}, {6, 7, 8, 9}};
+    gpu::buffer some(points);
+    gpu::buffer boxes(std::vector<geo::Box>{box});
+    move(one, all, some, boxes, box);
+    CHECK(some.read()[63].x == 5 && some.read()[63].y == 2 && some.read()[63].id == 49);
     seven(one, gpu::block(1), total);
     CHECK(total.read()[0] == 7);
     std::puts("ok");

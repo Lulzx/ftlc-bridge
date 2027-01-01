@@ -162,6 +162,16 @@ template <unsigned long Size> struct bytes {
     bytes(const T& v) { __builtin_memcpy(value, &v, Size); }
 };
 
+// A struct whose fields the kernel's compiler has described: Check compares them with T's.
+template <unsigned long Size, class Check> struct record : bytes<Size> {
+    template <class T> requires (std::is_trivially_copyable_v<T> && !std::is_pointer_v<T> && sizeof(T) == Size)
+    record(const T& v) : bytes<Size>(v) { Check::template same<T>(); }
+};
+template <class Check> struct record_pointer {
+    unsigned long value;
+    template <class T> record_pointer(const buffer<T>& b) : value(b.address()) { Check::template same<T>(); }
+};
+
 namespace detail {
 inline void launch(void* kernel, const char* name, grid g, block b, void** arguments) {
     ready();
@@ -219,6 +229,7 @@ struct Mangled {
     struct Type {
         String shown;      // the C++ spelling, or empty
         int pointers = 0;
+        String name = {};  // of a class or enum
     };
     StringView s;
     usize i = 0;
@@ -269,16 +280,22 @@ struct Mangled {
             if (c == 'T') seen.push_back(t);
             return t;
         }
-        if (digit(c)) {
-            --i, name();
-            seen.push_back({});  // a class: its name alone does not say whether the program has it
-            if (i < s.size() && s[i] == 'I') {
-                Vec<Type> inner;
-                String text;
-                template_arguments(inner, text);
-                seen.push_back({});
+        if (digit(c) || c == 'N') {
+            i -= digit(c);
+            Type t;
+            while (!bad) {
+                t.name += (t.name.empty() ? "" : "::") + String(name()), seen.push_back(t);
+                if (i < s.size() && s[i] == 'I') {
+                    Vec<Type> inner;
+                    String text;
+                    template_arguments(inner, text);
+                    seen.push_back(t = {});
+                    if (c == 'N' && (i >= s.size() || s[i] != 'E')) bad = true;
+                }
+                if (c != 'N' || i >= s.size() || s[i] == 'E') break;
             }
-            return {};
+            if (c == 'N' && i++ >= s.size()) bad = true;
+            return t;
         }
         return bad = true, Type{};
     }
@@ -389,12 +406,15 @@ bool read_kernels(const FileIn& in, StringView code, Vec<Kernel>& kernels) {
 }
 
 // The type of a launch function's parameter, and how the kernel's argument is reached from it.
-bool spell(const Param& p, const Mangled::Type* cxx, String& type, String& value) {
+bool spell(const Param& p, const Mangled::Type* cxx, const String& record, String& type, String& value) {
     StringView t = p.type;
     usize bits = 0;
     for (char c : t)
         if (digit(c)) bits = bits * 10 + usize(c - '0');
     value = ".value";
+    if (p.array && !record.empty())
+        return type = "gpu::record<" + std::to_string(p.size * max<usize>(bits / 8, 1)) + ", ::" + record + ">", p.size > 0;
+    if (bits == 64 && cxx && cxx->pointers == 1 && !record.empty()) return type = "gpu::record_pointer<::" + record + ">", true;
     if (p.array) return type = "gpu::bytes<" + std::to_string(p.size * max<usize>(bits / 8, 1)) + ">", p.size > 0;
     bool known = cxx && !cxx->shown.empty();
     if (bits == 64 && cxx && cxx->pointers == 1 && known && cxx->shown != "void*" && cxx->shown != "const void*")
@@ -427,7 +447,7 @@ String hash(StringView s) {
     return std::to_string(a);
 }
 
-void declare(const FileIn& in, Out& out, StringView ptx, bool from_cuda) {
+void declare(const FileIn& in, Out& out, StringView ptx, bool from_cuda, const Bridge::Records& records) {
     FileIn text = in;
     text.bytes = ptx;
     Vec<Kernel> kernels;
@@ -443,6 +463,22 @@ void declare(const FileIn& in, Out& out, StringView ptx, bool from_cuda) {
     struct Launch {
         String name, suffix, open, close, params, types, values, symbol;
         u32 at;
+    };
+    // For a struct of the kernels: a class with a check of Bridge's, or an empty name when clang did not describe it.
+    Bridge::Checks checks{records, "ftlc_cuda_same_" + hash(in.path) + "_", {}, {}};
+    String checkers;
+    Vec<String> checked;
+    auto record_of = [&](const Mangled::Type& t) {
+        if (t.name.empty() || t.pointers > 1) return String();
+        for (StringView kind : {"struct ", "class ", "union ", ""}) {
+            String title = String(kind) + t.name;
+            if (records.find(title) == records.end()) continue;
+            String check = checks.of(title), name = check + "_type";
+            if (!contains(checked, name))
+                checked.push_back(name), checkers += "struct " + name + " { template <class T> static consteval bool same() { return " + check + "<T>(); } };\n";
+            return name;
+        }
+        return String();
     };
     Vec<Launch> launches;
     for (const Kernel& k : kernels) {
@@ -463,13 +499,14 @@ void declare(const FileIn& in, Out& out, StringView ptx, bool from_cuda) {
         if (l.name.empty()) l.name = identifier(k.name);
         for (usize i = 0; i < k.params.size(); ++i) {
             String type, value, arg = "ftlc_" + std::to_string(i);
-            if (!spell(k.params[i], types.empty() ? nullptr : &types[i], type, value))
+            if (!spell(k.params[i], types.empty() ? nullptr : &types[i], types.empty() ? String() : record_of(types[i]), type, value))
                 return in.error(l.at, "kernel '" + k.name + "' has a parameter of type '." + k.params[i].type + "', which cannot be passed");
             l.types += ", " + type, l.params += ", " + type + " " + arg;
             l.values += (i ? ", " : "") + String("&") + arg + value;
         }
         launches.push_back(l);
     }
+    if (!checkers.empty()) out.code(checks.code + checkers, launches[0].at);
     for (const Launch& l : launches) {
         // Instances of a template are overloads; those that differ in nothing else get their arguments in the name.
         bool twice = false;
@@ -483,41 +520,22 @@ void declare(const FileIn& in, Out& out, StringView ptx, bool from_cuda) {
 
 // ---- CUDA source ---------------------------------------------------------------
 
-// The file and the files it includes from its directory or an -I directory, as Bridge::contents takes them. CuMetal's
-// own headers belong to its version. False when an #include names a macro: nothing then tells what it reads.
-bool add_sources(const String& path, const Vec<String>& dirs, String& list, int depth = 0) {
-    if (list.find(" " + path + "\n") != String::npos || depth > 200) return true;
-    String text;
-    if (!Bridge::read_file(path, text)) return true;
-    list += "- - " + path + "\n";
-    String here = path.substr(0, path.rfind("/"));
-    for (usize i = 0; i < text.size();) {
-        usize e = min(text.find("\n", i), text.size());
-        StringView line = Bridge::trim(StringView(text).substr(i, e - i));
-        i = e + 1;
-        if (!line.starts_with("#")) continue;
-        line = Bridge::trim(line.substr(1));
-        if (!line.starts_with("include") && !line.starts_with("import")) continue;
-        line = Bridge::trim(line.substr(line.starts_with("include_next") ? 12 : line.starts_with("include") ? 7 : 6));
-        if (line.empty()) continue;
-        if (line[0] != '"' && line[0] != '<') return false;
-        usize close = line.find(line[0] == '"' ? "\"" : ">", 1);
-        if (close == StringView::npos) continue;
-        String name(line.substr(1, close - 1));
-        Vec<String> in = dirs;
-        if (line[0] == '"') in.insert(in.begin(), here);
-        if (name.starts_with("/")) in = {""};
-        for (const String& d : in) {
-            String file = d.empty() ? name : d + "/" + name;
-            if (access(file.c_str(), R_OK)) continue;
-            if (!add_sources(file, dirs, list, depth + 1)) return false;
-            break;
-        }
-    }
-    return true;
+String quote(StringView s) {
+    String o = "'";
+    for (char c : s) c == '\'' ? o += "'\\''" : o += c;
+    return o + "'";
 }
 
-bool compile(const FileIn& in, String& ptx) {
+// The clang that cumetalc would use.
+String find_clang() {
+    for (const char* name : {"CUMETAL_CUDA_CLANG", "CUMETAL_CLANG"})
+        if (String v = Bridge::env(name); !v.empty()) return v;
+    for (const char* path : {"/opt/homebrew/opt/llvm/bin/clang++", "/usr/local/opt/llvm/bin/clang++"})
+        if (!access(path, X_OK)) return path;
+    return "clang++";
+}
+
+bool compile(const FileIn& in, String& ptx, String& layouts) {
     char real[4096];
     if (!realpath(String(in.path).c_str(), real)) return in.error(0, "cannot find the imported file's full path"), false;
     String path = real, dir = path.substr(0, path.rfind("/"));
@@ -528,7 +546,7 @@ bool compile(const FileIn& in, String& ptx) {
     if (!realpath(tool.c_str(), real))
         return in.error(0, "no cumetalc at " + tool + ": brew install lulzx/tap/cumetal, or set FTLC_BRIDGE_CUMETALC"), false;
 
-    Vec<String> flags, dirs;
+    Vec<String> flags;
     for (usize i = 0; i < in.bytes.size();) {
         usize e = min(in.bytes.find("\n", i), in.bytes.size());
         StringView line = Bridge::trim(in.bytes.substr(i, e - i));
@@ -539,26 +557,43 @@ bool compile(const FileIn& in, String& ptx) {
             if (f.size() < 3 || (!f.starts_with("-I") && !f.starts_with("-D")))
                 return in.error(at, "'" + f + "' is not a flag a CUDA file may give cumetalc: only -I and -D are"), false;
             flags.push_back(f);
-            if (f[1] == 'I') dirs.push_back(f[2] == '/' ? f.substr(2) : dir + "/" + f.substr(2));
         }
     }
-    String key = String("cuda 1\n") + Bridge::toolchain(real) + "\n" + path;
-    for (const char* name : {"CUMETAL_CLANG", "CUMETAL_CUDA_CLANG", "CUMETAL_ROOT", "CUMETAL_TOOLKIT_ROOT"})
-        key += String("\n") + name + "=" + Bridge::env(name);
-    if (realpath("/opt/homebrew/opt/llvm", real)) key += String("\n") + real;
+    String clang = find_clang(), key = String("cuda 2\n") + Bridge::toolchain(real) + "\n" + clang + "\n" + path;
+    if (realpath(clang.c_str(), real)) key += String("\n") + real;
+    for (const char* name : {"CUMETAL_ROOT", "CUMETAL_TOOLKIT_ROOT"}) key += String("\n") + name + "=" + Bridge::env(name);
     for (const String& f : flags) key += "\n" + f;
-    String sources, home = cache + "/" + Bridge::hash(key);
-    bool known = add_sources(path, dirs, sources);
-    String id = Bridge::contents(sources), kept = home + "/" + id + ".ptx";
-    if (known && !id.empty() && Bridge::read_file(kept, ptx) && !ptx.empty()) return true;
-
-    String temp = home + "/build." + std::to_string(getpid()) + ".ptx", log;
-    if (!Bridge::make_dirs(home)) return in.error(0, "cannot write to " + home), false;
-    Vec<String> cmd = {tool, path, "--emit", "ptx", "-o", temp, "--overwrite"};
-    for (const String& f : flags) cmd.push_back(f);
-    ptx = String();
-    if (Bridge::run(cmd, dir, log)) return unlink(temp.c_str()), Bridge::report(in, path, log), false;
-    if (!Bridge::read_file(temp, ptx) || std::rename(temp.c_str(), kept.c_str())) return in.error(0, "cannot write to " + home), false;
+    String home = cache + "/" + Bridge::hash(key), list = home + "/headers", headers, known;
+    Bridge::read_file(list, headers), known = headers;
+    String id = Bridge::contents(headers);
+    auto store = [&](const String& name, StringView bytes) {
+        String to = home + "/" + name, temp = to + "." + std::to_string(getpid());
+        return Bridge::write_file(temp, bytes) && !std::rename(temp.c_str(), to.c_str());
+    };
+    if (id.empty() || !Bridge::read_file(home + "/" + id + ".ptx", ptx) || !Bridge::read_file(home + "/" + id + ".layouts", layouts)) {
+        // cumetalc runs clang through a script that also asks for the headers it reads and the layouts of structs.
+        String base = home + "/build." + std::to_string(getpid()), script = base + ".sh", out = base + ".ptx", dep = base + ".d",
+               dump = base + ".txt", log;
+        ptx = String(), layouts = String();
+        if (!Bridge::make_dirs(home)
+            || !Bridge::write_file(script, "#!/bin/sh\ncase \" $* \" in\n*' --cuda-device-only '*) exec " + quote(clang)
+                                               + " \"$@\" -Xclang -fdump-record-layouts-canonical -MD -MF " + quote(dep) + " > " + quote(dump)
+                                               + " ;;\nesac\nexec " + quote(clang) + " \"$@\"\n")
+            || chmod(script.c_str(), 0755))
+            return in.error(0, "cannot write to " + home), false;
+        Vec<String> cmd = {tool, path, "--emit", "ptx", "-o", out, "--overwrite", "--cuda-clang", script};
+        for (const String& f : flags) cmd.push_back(f);
+        int failed = Bridge::run(cmd, dir, log);
+        if (!failed) {
+            headers = Bridge::headers_of(dep, dir, {}), id = Bridge::contents(headers);
+            if (id.empty() || !Bridge::read_file(out, ptx) || !Bridge::read_file(dump, layouts) || !store(id + ".layouts", layouts)
+                || !store(id + ".ptx", ptx))
+                failed = -1, log = "cannot write to " + home;
+        }
+        for (const String& f : {script, out, dep, dump}) unlink(f.c_str());
+        if (failed) return Bridge::report(in, path, log), false;
+    }
+    if (headers != known && !store("headers", headers)) return in.error(0, "cannot write to " + home), false;
     return true;
 }
 
@@ -568,11 +603,11 @@ void provide(const FileIn& in, Out& out) {
 #endif
     if (!in.path.ends_with(".cu")) {
         if (!Bridge::env("FTLC_BRIDGE_CUMETAL").empty()) Track::uncacheable("FTLC_BRIDGE_CUMETAL");
-        return declare(in, out, in.bytes, false);
+        return declare(in, out, in.bytes, false, {});
     }
     Track::uncacheable("a CUDA file");  // FTLC's own cache would not see its headers
-    String ptx;
-    if (compile(in, ptx)) declare(in, out, ptx, true);
+    String ptx, layouts;
+    if (compile(in, ptx, layouts)) declare(in, out, ptx, true, Bridge::read_records(layouts));
 }
 
 String support_text() {
@@ -588,4 +623,4 @@ namespace {
 const std::string ftlc_cuda_support = Ftl::Plugins::Cuda::support_text();
 }
 FTLC_PLUGIN({.name = "cuda", .support = ftlc_cuda_support.c_str(), .providers = {".ptx", ".cu"}, .provide = Ftl::Plugins::Cuda::provide,
-             .support_headers = {"stdexcept", "string", "type_traits", "utility", "vector"}});
+             .support_headers = {"new", "stdexcept", "string", "type_traits", "utility", "vector"}, .uses = {"bridge"}});

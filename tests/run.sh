@@ -114,6 +114,16 @@ if [ -e $cumetal/lib/libcumetal.dylib ]; then
         log=$("$ftlc" $o -Wall -Wextra cu/main.cpp -o "$work/cu" 2>&1 && "$work/cu" 2>&1)
         [ "$log" = ok ] && pass "cu $o" || fail "cu $o" "$log"; done
 
+    # Structs that the program and the kernels see differently.
+    while IFS='|' read -r name want changed call; do
+        rm -rf "$work/c u"; cp -R cu "$work/c u"; d="$work/c u"
+        old=$(grep "^${changed%% \{*} {" cu/shared.h)
+        while IFS= read -r line; do [ -n "$changed" ] && [ "$line" = "$old" ] && echo "$changed" || echo "$line"; done < cu/shared.h > "$d/mine.h"
+        printf '#include "mine.h"\n__import("kernels.cu");\nint main() { gpu::grid g(1); gpu::block b(4); gpu::buffer<float> f(4);\n%s }\n' "$call" > "$d/main.cpp"
+        log=$("$ftlc" "$d/main.cpp" -o "$work/culayout" 2>&1); code=$?
+        [ $code = 1 ] && [[ $log == *"$want"* ]] && pass "cu layout $name" || fail "cu layout $name (exit $code)" "$log"
+    done < cu/layouts.txt
+
     # An unchanged rebuild runs no cumetalc; a change in an included file, however it is included, runs it once.
     mkdir -p "$work/cuc/inc" && cd "$work/cuc" || exit 2
     printf '#!/bin/sh\necho x >> "%s/cucount"\nexec %s/bin/cumetalc "$@"\n' "$work" "$cumetal" > spy && chmod +x spy

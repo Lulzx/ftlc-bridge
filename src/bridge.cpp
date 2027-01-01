@@ -134,7 +134,7 @@ template <class T, char Kind, unsigned long Size> consteval bool like() {
     else if constexpr (U(0.5) != U(0)) return Kind == 'f';
     else return Kind == (U(-1) < U(0) ? 'i' : 'u');
 }
-inline pack<> make() { return {}; }
+template <class... None> requires (sizeof...(None) == 0) pack<> make() { return {}; }
 template <class T, class... U> pack<T, U...> make(T v, U... u) { return {v, make(u...)}; }
 }
 )cc";

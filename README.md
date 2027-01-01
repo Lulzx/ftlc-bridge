@@ -85,12 +85,13 @@ text directly and runs no compiler.
 
 - `gpu::buffer<T>` owns GPU memory, with `write` and `read`. `gpu::synchronize()` waits for all kernels.
 - A failed CUDA call throws `gpu::error`. CuMetal compiles the PTX at the first launch, so that is when errors in a `.ptx` file show.
-- Parameters have their C++ types: a host pointer, a `gpu::buffer` of another type and a struct of another size are
-  compile errors. A kernel without a C++ name (`extern "C"`, or `saxpy` instead of `_Z5saxpyfPKfPfj` in PTX) keeps only
+- Parameters have their C++ types: a host pointer and a `gpu::buffer` of another type are compile errors. So is a struct
+  whose fields the `.cu` file lays out differently, also in a buffer. A kernel without a C++ name (`extern "C"`, or `saxpy` instead of `_Z5saxpyfPKfPfj` in PTX) keeps only
   the sizes: pointers are not told from 64-bit integers, nor what a pointer points to.
 - Instances of a kernel template are overloads. Those with the same parameters have their template arguments in the
-  name: `fill<float, 2>` is `fill_float_2`. Pointers to structs accept every buffer.
-- Structs are compared by size only. Textures, surfaces, streams and global variables are not supported.
+  name: `fill<float, 2>` is `fill_float_2`.
+- Structs in a `.ptx` file, and instances of struct templates, are compared by size only.
+- Textures, surfaces, streams and global variables are not supported.
 - The program loads `/opt/homebrew/opt/cumetal/lib/libcumetal.dylib`; set `FTLC_BRIDGE_CUMETAL` when compiling to use
   another path.
 

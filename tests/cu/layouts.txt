@@ -1,0 +1,5 @@
+value|clang has 'scale' at byte 0|struct Affine { int shift; float scale; double bias; };|affine(g, b, f, f, Affine{}, 4);
+pointer|clang has 'x' at byte 0|struct Point { float y, x; int id; };|gpu::buffer<Point> p(4); gpu::buffer<geo::Box> q(1); move(g, b, p, q, geo::Box{});
+nested|clang has 'from.x' as 'float'|struct Point { int x; float y; int id; };|gpu::buffer<Point> p(4); gpu::buffer<geo::Box> q(1); move(g, b, p, q, geo::Box{});
+size|to 'gpu::record<16|struct Affine { float scale; };|affine(g, b, f, f, Affine{}, 4);
+other buffer|'struct Point' has 12 bytes in clang||gpu::buffer<geo::Box> q(1); move(g, b, f, q, geo::Box{});
