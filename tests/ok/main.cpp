@@ -42,6 +42,15 @@ int main() {
     float v[4] = {1, 2, 3, 4};
     CHECK(sum4(v) == 10);
     CHECK(caught() == 1);
+    CHECK(narrow(-1, 255, -2, 65535) == -7);
+    CHECK(widest(4000000000u, ~0ul, -5) == 65535);
+    CHECK(odd(true, 3) && !odd(false, 3) && !odd(true, 2));
+    CHECK(turn(kMinus) == kPlus && turn(kPlus) == kMinus);
+    float quarter = 0.25f;
+    CHECK(halves(1.5f, 2.25, &quarter) == 4);
+    CHECK(nine(1, 2, 3, 4, 5, 6, 7, 8, 9) == 126);
+    CHECK(!std::strcmp(skip("abc", 2), "c"));
+    CHECK(same(nullptr) == nullptr);
     std::puts(failures ? "FAILED" : "ok");
     return failures != 0;
 }

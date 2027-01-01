@@ -4,9 +4,10 @@
 //
 // The imported file is compiled by Apple clang into a dylib. Every function in
 // it marked BRIDGE gets a trampoline on the clang side and a typed inline
-// wrapper on the FTLC side. The two sides share only one packed argument block
-// whose layout both compute from the same template (see `shared`), so FTLC's
-// limits on imported parameters do not apply.
+// wrapper on the FTLC side. Numbers and pointers that fit in registers are passed
+// directly. For other signatures the two sides share only one packed argument
+// block whose layout both compute from the same template (see `shared`), so
+// FTLC's limits on imported parameters do not apply.
 
 #include "plugin/plugin.h"
 #include "support/track.h"
@@ -27,7 +28,7 @@ namespace Ftl::Plugins::Bridge {
 
 using namespace Ftl::Plugin;
 
-constexpr const char* version = "3";
+constexpr const char* version = "4";
 
 // Compiled by both FTLC and clang: it defines the argument block.
 constexpr const char* shared = R"cc(
@@ -66,6 +67,31 @@ template <class Tag, int I, class... T> struct layouts { static constexpr unsign
 template <class Tag, int I, class T, class... U> struct layouts<Tag, I, T, U...> {
     static constexpr unsigned long size = sizeof(arg<Tag, I, T>) + size_of<typename target<T>::type>(0) + layouts<Tag, I + 1, U...>::size;
 };
+// How a direct call passes a T: all integers with 64 bits, so that the compilers need not agree on who extends them.
+template <class T> inline constexpr bool whole = __is_enum(T) || (__is_integral(T) && sizeof(T) <= 8);
+template <class T> inline constexpr bool real = __is_same(T, float) || __is_same(T, double);
+template <class T> inline constexpr bool address = __is_pointer(T);
+template <bool Same, bool Address, class T> struct pass { using type = long; };
+template <class T> struct pass<true, false, T> { using type = T; };
+template <class T> struct pass<false, true, T> { using type = void*; };
+template <class T> using pass_t = typename pass<real<T> || __is_same(T, void), address<T>, T>::type;
+template <int I, class... T> struct nth;
+template <class T, class... U> struct nth<0, T, U...> { using type = pass_t<T>; };
+template <int I, class T, class... U> struct nth<I, T, U...> : nth<I - 1, U...> {};
+template <int I, class F> struct part;
+template <int I, class R, class... A> struct part<I, R (*)(A...)> : nth<I, R, A...> {};
+template <int I, class R, class... A> struct part<I, R (*)(A...) noexcept> : nth<I, R, A...> {};
+template <class T> T unpass(pass_t<T> v) {
+    if constexpr (address<T>) return __builtin_bit_cast(T, v);
+    else return static_cast<T>(v);
+}
+template <class R, class... A> pass_t<R> ftlc_bridge_direct(R (*f)(A...), pass_t<A>... v) {
+    if constexpr (!((whole<A> || real<A> || address<A>) && ...)) __builtin_trap();  // never imported
+    else if constexpr (__is_same(R, void)) f(unpass<A>(v)...);
+    else if constexpr (address<R>) return __builtin_bit_cast(void*, f(unpass<A>(v)...));
+    else if constexpr (whole<R> || real<R>) return static_cast<pass_t<R>>(f(unpass<A>(v)...));
+    else __builtin_trap();
+}
 template <class T> inline constexpr bool ok = by_value<T>;
 template <> inline constexpr bool ok<void> = true;
 template <class Tag, class R, class... A> void ftlc_bridge_enter(R (*f)(A...), void* p, const char* name) {
@@ -620,21 +646,51 @@ struct Checks {
     }
 };
 
-// For each function, the templates its checks need and the checks, each ended by a zero byte. Empty when clang
-// printed no layouts.
+Vec<String> words(String s) {
+    for (char& c : s)
+        if (c == ',') c = ' ';
+    return split(s);
+}
+
+// How a direct call passes each of a function's types, the result first: 'i'nteger, 'f'loat, 'd'ouble, 'p'ointer or
+// 'v'oid. Empty when a type needs the argument block, or a parameter would be on the stack.
+String direct_types(const Records& records, usize count, const String& tag) {
+    String all;
+    int whole = 8, real = 8;
+    for (usize i = 0; i < count; ++i) {
+        String start = "struct ftlc_bridge::arg<struct " + tag + ", " + std::to_string(i) + ", ";
+        char c = 0;
+        for (const auto& [title, r] : records) {
+            if (!title.starts_with(start)) continue;
+            if (title == start + "void>") c = 'v';
+            if (r.members.empty()) break;
+            StringView type = unqualified(r.members[0].type);
+            String like = scalar(type);
+            if (type.starts_with("enum ") && !type.ends_with("]")) like = "'i'";
+            if (!like.empty()) c = like[1] == 'p' ? 'p' : like[1] != 'f' ? 'i' : like.ends_with("4") ? 'f' : 'd';
+            break;
+        }
+        if (!c || (i && --(c == 'f' || c == 'd' ? real : whole) < 0)) return {};
+        all += c;
+    }
+    return all;
+}
+
+// For each function, the templates its checks need, the checks and its `direct_types`, each ended by a zero byte.
+// Empty when clang printed no layouts.
 String layout_checks(const Vec<Fn>& fns, const String& tag, StringView dump) {
     Records records = read_records(dump);
     Checks checks{records, "ftlc_bridge_same_" + tag + "_", {}, {}};
     String all;
     for (const Fn& f : fns) {
         Vec<String> names{f.result};
-        for (const String& a : split([&] { String s = f.args; for (char& c : s) if (c == ',') c = ' '; return s; }()))
-            names.push_back("decltype(" + a + ")");
+        for (const String& a : words(f.args)) names.push_back("decltype(" + a + ")");
         bool found = false;
         checks.code = String();
         String asserts = checks.of(names, "ftlc_bridge_tag_" + f.name, found);
         if (!found) return {};
         all += checks.code, all += '\0', all += asserts, all += '\0';
+        all += direct_types(records, names.size(), "ftlc_bridge_tag_" + f.name), all += '\0';
     }
     return all;
 }
@@ -689,9 +745,17 @@ void provide(const FileIn& in, Out& out) {
     // The templates come first, so that macros of the imported file cannot change them.
     String glue = String("// Generated by ftlc-bridge.\n#include <new>\n") + shared + clang_side
         + "#define BRIDGE\n#include " + cxx_string(path) + "\n";
-    for (const Fn& f : fns)
+    for (const Fn& f : fns) {
+        String type = "ftlc_bridge::part<", of = ", decltype(&::" + f.name + ")>::type", params, values;
+        for (usize i = 1, n = words(f.args).size(); i <= n; ++i) {
+            String value = "ftlc_bridge_" + std::to_string(i);
+            params += (i > 1 ? ", " : "") + type + std::to_string(i) + of + " " + value, values += ", " + value;
+        }
+        glue += "extern \"C\" __attribute__((visibility(\"default\"))) " + type + "0" + of + " ftlc_bridge_" + tag + "_" + f.name
+            + "_direct(" + params + ") noexcept { return ftlc_bridge::ftlc_bridge_direct(&::" + f.name + values + "); }\n";
         glue += "extern \"C\" __attribute__((visibility(\"default\"))) void ftlc_bridge_" + tag + "_" + f.name
             + "(void* ftlc_bridge_p) noexcept { ftlc_bridge::ftlc_bridge_enter<struct ftlc_bridge_tag_" + f.name + ">(&::" + f.name + ", ftlc_bridge_p, \"" + f.name + "\"); }\n";
+    }
 
     String key = String(version) + "\n" + toolchain(cxx) + "\n" + ship + "\n" + glue + String(in.bytes);
     for (const String& f : flags) key += "\n" + f;
@@ -756,8 +820,24 @@ void provide(const FileIn& in, Out& out) {
     };
     for (const Fn& f : fns) {
         String sym = "ftlc_bridge_" + tag + "_" + f.name;
-        String wired, types, templates = take(), asserts = take();
-        for (const String& a : split([&] { String s = f.args; for (char& c : s) if (c == ',') c = ' '; return s; }())) {
+        String wired, types, templates = take(), asserts = take(), direct = take();
+        Vec<String> args = words(f.args);
+        if (direct.size() == args.size() + 1) {
+            auto shown = [](char c) { return c == 'v' ? "void" : c == 'p' ? "void*" : c == 'f' ? "float" : c == 'd' ? "double" : "long"; };
+            String params, values;
+            for (usize i = 0; i < args.size(); ++i) {
+                char c = direct[i + 1];
+                params += (i ? ", " : "") + String(shown(c));
+                values += (i ? ", " : "") + String("(") + shown(c) + ")" + (c == 'p' ? "ftlc_bridge::wire(" + args[i] + ")" : args[i]);
+            }
+            sym += "_direct";
+            out.code(templates + "extern \"C\" __attribute__((import_module(" + cxx_string(install) + "), import_name(\"" + sym + "\"))) "
+                         + shown(direct[0]) + " " + sym + "(" + params + ");\n"
+                     "inline " + f.result + " " + f.name + "(" + f.params + ") {\n" + asserts +
+                     "  return " + (direct[0] == 'v' ? String() : "(" + f.result + ")") + sym + "(" + values + ");\n}\n", f.at);
+            continue;
+        }
+        for (const String& a : args) {
             wired += (wired.empty() ? "" : ", ") + String("ftlc_bridge::wire(") + a + ")";
             types += ", decltype(ftlc_bridge::wire(" + a + "))";
         }

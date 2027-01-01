@@ -68,7 +68,8 @@ functions. FTLC's standard library lays its types out differently from Apple's, 
   when the file, its flags, the toolchain or the contents of a header it includes change. A built dylib is never
   replaced, so programs compiled earlier keep theirs (a dylib copied to `FTLC_BRIDGE_OUT` is replaced).
 - FTLC's own `--cache` does not keep programs that import a bridge file.
-- Each call crosses a library boundary and is not inlined.
+- Each call crosses a library boundary and is not inlined. Numbers, enums and pointers are passed in registers, up to
+  eight of each kind; a signature with a struct or more parameters goes through a block in memory, which is slower.
 - A function pointer inside a struct, or passed as `void*`, is not converted: use a function pointer parameter.
 - Do not let memory from one side be freed by the other, and do not pass `FILE*` across: there are two C libraries.
 - A C++ or Objective-C exception that leaves a `BRIDGE` function ends the program.

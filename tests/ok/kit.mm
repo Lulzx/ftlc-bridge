@@ -35,3 +35,11 @@ BRIDGE int caught(void) {
     try { throw std::runtime_error("x"); } catch (const std::exception&) { return 3; }
     return 0;
 }
+BRIDGE signed char narrow(signed char a, unsigned char b, short c, unsigned short d) { return a == -1 && b == 255 && c == -2 && d == 65535 ? -7 : 1; }
+BRIDGE unsigned short widest(unsigned a, unsigned long b, long long c) { return a == 4000000000u && b == ~0ul && c == -5 ? 65535 : 1; }
+BRIDGE bool odd(bool b, int n) { return b && (n & 1); }
+BRIDGE Small turn(Small s) { return s == kMinus ? kPlus : kMinus; }
+BRIDGE float halves(float a, double b, const float* c) noexcept { return a + b + *c; }
+BRIDGE double nine(double a, double b, double c, double d, double e, double f, double g, double h, float i) { return a + b + c + d + e + f + g + h + i * 10; }
+BRIDGE const char* skip(const char* s, unsigned long n) { return s + n; }
+BRIDGE Visit same(Visit v) { return v; }

@@ -26,6 +26,12 @@ done < refusals.txt
 log=$("$ftlc" "$work/clang/main.cpp" -o "$work/x" 2>&1)
 [[ $log == *"bad.mm:2:12: error: clang:"* ]] && pass "clang error position" || fail "clang error position" "$log"
 
+# Numbers and pointers in registers are passed directly; structs, and parameters on the stack, in a block.
+trace=$("$ftlc" --plugin-trace ok/main.cpp ok/other.cpp -o "$work/trace" 2>&1)
+for f in upper each narrow widest odd flip halves skip list_size caught; do
+    grep -q "_${f}_direct\"" <<< "$trace" && pass "direct $f" || fail "direct $f"; done
+for f in swap many nine; do grep -q "_${f}\"" <<< "$trace" && pass "block $f" || fail "block $f"; done
+
 # Structs that the two compilers see differently: name|expected error, empty if it builds|FTLC's|clang's|parameter.
 while IFS='|' read -r name want ours theirs param; do
     d="$work/layout-$name"; mkdir "$d"
