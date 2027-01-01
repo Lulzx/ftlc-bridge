@@ -65,14 +65,28 @@ functions. FTLC's standard library lays its types out differently from Apple's, 
 
 - [`examples/appkit`](examples/appkit): a window, with callbacks into the FTLC program.
 - [`examples/llvm`](examples/llvm): LLVM's optimizer on a piece of IR.
-- [`examples/cuda`](examples/cuda): a CUDA kernel, as PTX text, on the Apple GPU through
-  [CuMetal](https://github.com/Lulzx/cuda-metal):
+- [`examples/cuda`](examples/cuda): a CUDA kernel on the Apple GPU.
 
-```sh
-brew install lulzx/tap/cumetal
-./ftlc-bridge -I/opt/homebrew/opt/cumetal/include examples/cuda/main.cpp -o saxpy && ./saxpy
-# 2 * 999 + 0.5 = 1998.5, and 999 more, computed on the GPU
+## CUDA kernels
+
+`__import("saxpy.ptx")` declares a function for each kernel of a PTX file. Calling it launches the kernel on the Apple
+GPU through [CuMetal](https://github.com/Lulzx/cuda-metal) (`brew install lulzx/tap/cumetal`). Clang is not used.
+
+```cpp
+__import("saxpy.ptx");
+gpu::buffer gx(x), gy(y);                                   // copies of two std::vector<float>
+saxpy(gpu::grid(4), gpu::block(256), 2, gx, gy, 1000);      // returns before the kernel has finished
+std::vector<float> result = gy.read();                      // waits for it
 ```
+
+- `gpu::buffer<T>` owns GPU memory, with `write` and `read`. `gpu::synchronize()` waits for all kernels.
+- A failed CUDA call throws `gpu::error`. CuMetal compiles the PTX at the first launch, so that is when errors in it show.
+- Passing a host pointer, a struct of another size or too few arguments is a compile error. When the kernel has a C++
+  name (`_Z5saxpyfPKfPfj`), its parameters have their C++ types and a buffer of another type is an error too. For a name
+  like `saxpy`, PTX does not tell pointers from 64-bit integers, nor what a pointer points to.
+- Structs are compared by size only. Textures, surfaces, streams and global variables are not supported.
+- The program loads `/opt/homebrew/opt/cumetal/lib/libcumetal.dylib`; set `FTLC_BRIDGE_CUMETAL` when compiling to use
+  another path.
 
 ## Limits
 

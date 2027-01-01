@@ -1,0 +1,7 @@
+host pointer|to 'gpu::word'|float h[4]; saxpy(g, b, 1, h, f, 4);
+grid and block|to 'gpu::grid'|saxpy(b, g, 1, f, f, 4);
+fraction|to 'gpu::integer<unsigned int>'|saxpy(g, b, 1, f, f, 2.5);
+long count|to 'gpu::integer<unsigned int>'|saxpy(g, b, 1, f, f, 4ul);
+buffer type|to 'gpu::pointer<int>'|add(g, b, i, i, f, 4);
+struct size|to 'gpu::bytes<16>'|affine(g, b, f, f, 3, 4);
+missing argument|wrong number of arguments|fill(g, b);

@@ -19,9 +19,9 @@ fi
 echo "$sha256  $tar" | shasum -a 256 -c - > /dev/null || { echo "build.sh: $tar has the wrong SHA-256: remove it and retry" >&2; exit 1; }
 [ -d "$src" ] || { mkdir "$src.part" && tar -xzf "$tar" -C "$src.part" --strip-components 1 && mv "$src.part" "$src"; }
 mkdir -p "$src/plugins/bridge"
-cp src/bridge.cpp "$src/plugins/bridge/bridge.cpp"
+cp src/bridge.cpp src/cuda.cpp "$src/plugins/bridge/"
 printf '#include "%s"\n' data/json.cpp data/csv.cpp data/toml.cpp sql/sql.cpp regex/re.cpp si/si.cpp soa/soa.cpp \
-    layout/layout.cpp bridge/bridge.cpp > "$src/plugins/ftlc_plugins.inc"
+    layout/layout.cpp bridge/bridge.cpp bridge/cuda.cpp > "$src/plugins/ftlc_plugins.inc"
 FTLC=$ftlc sh "$src/plugins/build.sh"
 cp "$src/ftlc-plugins" ftlc-bridge
 echo "built ./ftlc-bridge"

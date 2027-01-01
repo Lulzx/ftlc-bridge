@@ -86,14 +86,30 @@ cd - > /dev/null || exit 2
 if command -v llvm-config > /dev/null; then
     if log=$("$ftlc" ../examples/llvm/main.cpp -o "$work/llvm" 2>&1 && "$work/llvm"); then pass "llvm"; else fail "llvm" "$log"; fi
 else echo "SKIP  llvm (no llvm-config on the PATH)"; fi
+# Launches with wrong arguments do not compile. CuMetal is not needed for this.
+while IFS='|' read -r name want call; do
+    printf '__import("%s/ptx/kernels.ptx");\n__import("%s/../examples/cuda/saxpy.ptx");\nint main() {\n' "$PWD" "$PWD" > "$work/launch.cpp"
+    printf 'gpu::grid g(1); gpu::block b(4); gpu::buffer<float> f(4); gpu::buffer<int> i(4);\n%s\n}\n' "$call" >> "$work/launch.cpp"
+    log=$("$ftlc" "$work/launch.cpp" -o "$work/launch" 2>&1); code=$?
+    [ $code = 1 ] && [[ $log == *"$want"* ]] && pass "ptx refuses $name" || fail "ptx refuses $name (exit $code)" "$log"
+done < ptx/refusals.txt
+echo "no kernels" > "$work/none.ptx"; printf '__import("none.ptx");\nint main() {}\n' > "$work/none.cpp"
+log=$("$ftlc" "$work/none.cpp" -o "$work/none" 2>&1); [[ $log == *"no kernel to import"* ]] && pass "ptx without kernels" || fail "ptx without kernels" "$log"
+
 cumetal=/opt/homebrew/opt/cumetal
 if [ -e $cumetal/lib/libcumetal.dylib ]; then
-    log=$("$ftlc" -I$cumetal/include ../examples/cuda/main.cpp -o "$work/cuda" 2>&1 && CUMETAL_TRACE_GPU=1 "$work/cuda" 2>&1); code=$?
+    log=$("$ftlc" ../examples/cuda/main.cpp -o "$work/cuda" 2>&1 && CUMETAL_TRACE_GPU=1 "$work/cuda" 2>&1); code=$?
     [ $code = 0 ] && [[ $log == *"1998.5"* ]] && grep -q "device=apple_gpu .*launch_success=true" <<< "$log" \
         && pass "cuda" || fail "cuda (exit $code)" "$log"
-    cp -R ../examples/cuda "$work/badptx" && echo "not ptx" > "$work/badptx/saxpy.ptx"
-    log=$("$ftlc" -I$cumetal/include "$work/badptx/main.cpp" -o "$work/badcuda" 2>&1 && "$work/badcuda" 2>&1); code=$?
-    [ $code = 1 ] && [[ $log == *"CUDA error "* ]] && pass "cuda error" || fail "cuda error (exit $code)" "$log"
+    for o in -O0 -O3; do
+        log=$("$ftlc" $o -Wall -Wextra ptx/main.cpp ptx/other.cpp -o "$work/ptx" 2>&1 && "$work/ptx" 2>&1)
+        [ "$log" = ok ] && pass "ptx $o" || fail "ptx $o" "$log"; done
+    mkdir "$work/badptx"
+    printf '.version 7.0\n.target sm_80\n.address_size 64\n.visible .entry k() { garbage; }\n' > "$work/badptx/k.ptx"
+    printf '#include <cstdio>\n__import("k.ptx");\nint main() { try { k(gpu::grid(1), gpu::block(1)); }\n' > "$work/badptx/main.cpp"
+    printf 'catch (const gpu::error& e) { std::puts(e.what()); return 3; } }\n' >> "$work/badptx/main.cpp"
+    log=$("$ftlc" "$work/badptx/main.cpp" -o "$work/badcuda" 2>&1 && "$work/badcuda" 2>&1); code=$?
+    [ $code = 3 ] && [[ $log == *"CUDA_ERROR_INVALID_PTX"* ]] && pass "ptx error" || fail "ptx error (exit $code)" "$log"
 else echo "SKIP  cuda (no CuMetal: brew install lulzx/tap/cumetal)"; fi
 if log=$("$ftlc" ../examples/appkit/main.cpp -o "$work/appkit" 2>&1); then pass "appkit example builds"; else fail "appkit example builds" "$log"; fi
 [ $failures = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
