@@ -43,7 +43,15 @@ function: passing `x` instead of `gx`, or a buffer of `int`, is a compile error.
 | `__import("llvm.bridge.cpp")` | Apple clang | the file's exported C++ functions, which can use prebuilt libraries |
 
 FTLC itself compiles none of these on macOS. The results are cached, so editing `main.cpp` does not compile the imported
-files again.
+files again. For the program above, on an M4 Pro:
+
+| After an edit to | Build | Build and run | The same as one CUDA file, with `cumetalc`: build | Build and run |
+|---|---:|---:|---:|---:|
+| `main.cpp` | 15 ms | 514 ms | 570 ms | 1005 ms |
+| `saxpy.cu` | 140 ms | 676 ms | 570 ms | 1030 ms |
+
+These are medians of 12 edits. Most of the run is the start of a new program and the compilation of its Metal shader.
+How fast the kernel itself runs is up to CuMetal and the same in both.
 
 ## Install
 
