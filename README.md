@@ -78,8 +78,13 @@ or CuMetal changes. Host code in the file is not used. `// bridge: -Iinclude -DN
 CuMetal turns the PTX into a Metal shader when the program first launches a kernel. The first launch therefore takes
 longer, and errors in a `.ptx` file show only then. Errors in a `.cu` file are reported at their line when you compile.
 
-- **Memory.** `gpu::buffer<T>` owns GPU memory, with `write` and `read`. `gpu::synchronize()` waits for all kernels.
-- **Errors.** A failed CUDA call throws `gpu::error`.
+- **Memory.** `gpu::buffer<T>` owns GPU memory. `gy.read()` waits for pending kernels and returns the whole buffer
+  as a vector. To copy a range, use `read(data, count, offset)` or `write(data, count, offset)`. Both count and
+  offset are in elements. The offset defaults to zero and applies to the GPU buffer. For example,
+  `float last; gy.read(&last, 1, 999);` copies just the last result in the example above.
+  `gpu::synchronize()` waits for all kernels without copying anything.
+- **Errors.** A failed CUDA call throws `gpu::error`. A transfer outside the buffer throws `std::out_of_range`.
+  A buffer whose byte count would overflow throws `std::length_error`.
 - **Types.** Parameters have their C++ types. A struct whose fields the `.cu` file lays out differently is a compile
   error, also in a buffer. Structs in a `.ptx` file, and instances of struct templates, are compared by size only.
 - **Kernels without a C++ name** (`extern "C"`, or `saxpy` instead of `_Z5saxpyfPKfPfj` in PTX) keep only the sizes:

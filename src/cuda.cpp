@@ -85,8 +85,13 @@ inline void* find(void* module, const char* name) {
 template <class T> class buffer {
     static_assert(std::is_trivially_copyable_v<T> && !std::is_const_v<T>, "a gpu::buffer holds plain values");
     unsigned long at_ = 0, size_ = 0;
+    unsigned long transfer_address(unsigned long offset, unsigned long count, const char* what) const {
+        if (offset > size_ || count > size_ - offset) throw std::out_of_range(what);
+        return at_ + offset * sizeof(T);
+    }
 public:
     explicit buffer(unsigned long size) : size_(size) {
+        if (size > ~0UL / sizeof(T)) throw std::length_error("gpu::buffer");
         detail::ready();
         if (size) detail::check(ftlc_cuda_alloc(&at_, size * sizeof(T)), "cuMemAlloc");
     }
@@ -102,17 +107,17 @@ public:
     }
     unsigned long size() const { return size_; }
     unsigned long address() const { return at_; }
-    void write(const T* data, unsigned long count) {
-        if (count > size_) throw std::out_of_range("gpu::buffer::write");
+    void write(const T* data, unsigned long count, unsigned long offset = 0) {
+        unsigned long addr = transfer_address(offset, count, "gpu::buffer::write");
         detail::ready();
-        if (count) detail::check(ftlc_cuda_upload(at_, data, count * sizeof(T)), "cuMemcpyHtoD");
+        if (count) detail::check(ftlc_cuda_upload(addr, data, count * sizeof(T)), "cuMemcpyHtoD");
     }
     // Waits for the kernels launched before.
-    void read(T* data, unsigned long count) const {
-        if (count > size_) throw std::out_of_range("gpu::buffer::read");
+    void read(T* data, unsigned long count, unsigned long offset = 0) const {
+        unsigned long addr = transfer_address(offset, count, "gpu::buffer::read");
         detail::ready();
         detail::check(ftlc_cuda_wait(), "cuCtxSynchronize");
-        if (count) detail::check(ftlc_cuda_download(data, at_, count * sizeof(T)), "cuMemcpyDtoH");
+        if (count) detail::check(ftlc_cuda_download(data, addr, count * sizeof(T)), "cuMemcpyDtoH");
     }
     std::vector<T> read() const {
         std::vector<T> v(size_);

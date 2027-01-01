@@ -19,6 +19,17 @@ int main() {
     CHECK(c.read()[40] == 7);
     auto moved = std::move(c); CHECK(moved.read()[3] == 7 && c.size() == 0);
     n::inner(gpu::grid(1), gpu::block(64), moved, 9.7); CHECK(moved.read()[5] == 9);
+    int patch[] = {41, 42}, tail[3] = {};
+    moved.write(patch, 2, 62);
+    moved.read(tail, 3, 61);
+    CHECK(tail[0] == 9 && tail[1] == 41 && tail[2] == 42);
+    CHECK(moved.read()[0] == 9);
+    moved.write(nullptr, 0, 64);
+    moved.read(nullptr, 0, 64);
+    try { moved.write(patch, 2, 63); return 1; } catch (const std::out_of_range&) {}
+    try { moved.read(tail, ~0UL, 1); return 1; } catch (const std::out_of_range&) {}
+    try { moved.read(tail, 0, ~0UL); return 1; } catch (const std::out_of_range&) {}
+    try { gpu::buffer<int> huge(~0UL / sizeof(int) + 1); return 1; } catch (const std::length_error&) {}
     other();
     std::puts("ok");
 }
