@@ -61,6 +61,19 @@ its definition in both files.
 Refused with an error: `std::` types and references in a signature, overloads, templates, default arguments and variadic
 functions. FTLC's standard library lays its types out differently from Apple's, so pass a pointer and a length instead.
 
+## Examples
+
+- [`examples/appkit`](examples/appkit): a window, with callbacks into the FTLC program.
+- [`examples/llvm`](examples/llvm): LLVM's optimizer on a piece of IR.
+- [`examples/cuda`](examples/cuda): a CUDA kernel, as PTX text, on the Apple GPU through
+  [CuMetal](https://github.com/Lulzx/cuda-metal):
+
+```sh
+brew install lulzx/tap/cumetal
+./ftlc-bridge -I/opt/homebrew/opt/cumetal/include examples/cuda/main.cpp -o saxpy && ./saxpy
+# 2 * 999 + 0.5 = 1998.5, and 999 more, computed on the GPU
+```
+
 ## Limits
 
 - **It does not make FTLC produce dylibs.** The output is still an executable. A plugin cannot change FTLC's linker.

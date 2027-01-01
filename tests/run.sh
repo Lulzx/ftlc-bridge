@@ -1,5 +1,5 @@
 #!/bin/bash
-# Usage: tests/run.sh <ftlc-with-the-plugin>. Needs Apple clang; the LLVM test needs llvm-config on the PATH.
+# Usage: tests/run.sh <ftlc-with-the-plugin>. Needs Apple clang; the LLVM test needs llvm-config on the PATH, the CUDA test CuMetal.
 set -uo pipefail
 ftlc=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")" || exit 2
@@ -86,5 +86,14 @@ cd - > /dev/null || exit 2
 if command -v llvm-config > /dev/null; then
     if log=$("$ftlc" ../examples/llvm/main.cpp -o "$work/llvm" 2>&1 && "$work/llvm"); then pass "llvm"; else fail "llvm" "$log"; fi
 else echo "SKIP  llvm (no llvm-config on the PATH)"; fi
+cumetal=/opt/homebrew/opt/cumetal
+if [ -e $cumetal/lib/libcumetal.dylib ]; then
+    log=$("$ftlc" -I$cumetal/include ../examples/cuda/main.cpp -o "$work/cuda" 2>&1 && CUMETAL_TRACE_GPU=1 "$work/cuda" 2>&1); code=$?
+    [ $code = 0 ] && [[ $log == *"1998.5"* ]] && grep -q "device=apple_gpu .*launch_success=true" <<< "$log" \
+        && pass "cuda" || fail "cuda (exit $code)" "$log"
+    cp -R ../examples/cuda "$work/badptx" && echo "not ptx" > "$work/badptx/saxpy.ptx"
+    log=$("$ftlc" -I$cumetal/include "$work/badptx/main.cpp" -o "$work/badcuda" 2>&1 && "$work/badcuda" 2>&1); code=$?
+    [ $code = 1 ] && [[ $log == *"CUDA error "* ]] && pass "cuda error" || fail "cuda error (exit $code)" "$log"
+else echo "SKIP  cuda (no CuMetal: brew install lulzx/tap/cumetal)"; fi
 if log=$("$ftlc" ../examples/appkit/main.cpp -o "$work/appkit" 2>&1); then pass "appkit example builds"; else fail "appkit example builds" "$log"; fi
 [ $failures = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }
