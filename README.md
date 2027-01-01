@@ -69,21 +69,27 @@ functions. FTLC's standard library lays its types out differently from Apple's, 
 
 ## CUDA kernels
 
-`__import("saxpy.ptx")` declares a function for each kernel of a PTX file. Calling it launches the kernel on the Apple
-GPU through [CuMetal](https://github.com/Lulzx/cuda-metal) (`brew install lulzx/tap/cumetal`). Clang is not used.
+`__import("saxpy.cu")` declares a function for each `__global__` function of a CUDA file. Calling it launches the kernel
+on the Apple GPU through [CuMetal](https://github.com/Lulzx/cuda-metal) (`brew install lulzx/tap/cumetal`).
 
 ```cpp
-__import("saxpy.ptx");
+__import("saxpy.cu");    // __global__ void saxpy(float a, const float* x, float* y, unsigned n)
 gpu::buffer gx(x), gy(y);                                   // copies of two std::vector<float>
 saxpy(gpu::grid(4), gpu::block(256), 2, gx, gy, 1000);      // returns before the kernel has finished
 std::vector<float> result = gy.read();                      // waits for it
 ```
 
+CuMetal's `cumetalc` compiles the file to PTX, which is cached until the file, a file it includes or CuMetal changes.
+Host code in it is not used. `// bridge: -Iinclude -DN=4` in the file adds flags. `__import("saxpy.ptx")` takes PTX
+text directly and runs no compiler.
+
 - `gpu::buffer<T>` owns GPU memory, with `write` and `read`. `gpu::synchronize()` waits for all kernels.
-- A failed CUDA call throws `gpu::error`. CuMetal compiles the PTX at the first launch, so that is when errors in it show.
-- Passing a host pointer, a struct of another size or too few arguments is a compile error. When the kernel has a C++
-  name (`_Z5saxpyfPKfPfj`), its parameters have their C++ types and a buffer of another type is an error too. For a name
-  like `saxpy`, PTX does not tell pointers from 64-bit integers, nor what a pointer points to.
+- A failed CUDA call throws `gpu::error`. CuMetal compiles the PTX at the first launch, so that is when errors in a `.ptx` file show.
+- Parameters have their C++ types: a host pointer, a `gpu::buffer` of another type and a struct of another size are
+  compile errors. A kernel without a C++ name (`extern "C"`, or `saxpy` instead of `_Z5saxpyfPKfPfj` in PTX) keeps only
+  the sizes: pointers are not told from 64-bit integers, nor what a pointer points to.
+- Instances of a kernel template are overloads. Those with the same parameters have their template arguments in the
+  name: `fill<float, 2>` is `fill_float_2`. Pointers to structs accept every buffer.
 - Structs are compared by size only. Textures, surfaces, streams and global variables are not supported.
 - The program loads `/opt/homebrew/opt/cumetal/lib/libcumetal.dylib`; set `FTLC_BRIDGE_CUMETAL` when compiling to use
   another path.
@@ -120,6 +126,7 @@ FTLC_BRIDGE_OUT=dist ./ftlc-bridge main.cpp -o dist/main
 |---|---|
 | `FTLC_BRIDGE_OUT` | copy the dylibs here; the program looks for them in its own directory |
 | `FTLC_BRIDGE_CACHE` | cache directory (default `~/.cache/ftlc-bridge`) |
+| `FTLC_BRIDGE_CUMETALC` | CuMetal's compiler (default `/opt/homebrew/opt/cumetal/bin/cumetalc`) |
 | `FTLC_BRIDGE_CXX` | clang to use (default `/usr/bin/clang++`) |
 
 ## Alternatives

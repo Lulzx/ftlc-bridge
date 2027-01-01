@@ -88,7 +88,7 @@ if command -v llvm-config > /dev/null; then
 else echo "SKIP  llvm (no llvm-config on the PATH)"; fi
 # Launches with wrong arguments do not compile. CuMetal is not needed for this.
 while IFS='|' read -r name want call; do
-    printf '__import("%s/ptx/kernels.ptx");\n__import("%s/../examples/cuda/saxpy.ptx");\nint main() {\n' "$PWD" "$PWD" > "$work/launch.cpp"
+    printf '__import("%s/ptx/kernels.ptx");\n__import("%s/ptx/saxpy.ptx");\nint main() {\n' "$PWD" "$PWD" > "$work/launch.cpp"
     printf 'gpu::grid g(1); gpu::block b(4); gpu::buffer<float> f(4); gpu::buffer<int> i(4);\n%s\n}\n' "$call" >> "$work/launch.cpp"
     log=$("$ftlc" "$work/launch.cpp" -o "$work/launch" 2>&1); code=$?
     [ $code = 1 ] && [[ $log == *"$want"* ]] && pass "ptx refuses $name" || fail "ptx refuses $name (exit $code)" "$log"
@@ -110,6 +110,29 @@ if [ -e $cumetal/lib/libcumetal.dylib ]; then
     printf 'catch (const gpu::error& e) { std::puts(e.what()); return 3; } }\n' >> "$work/badptx/main.cpp"
     log=$("$ftlc" "$work/badptx/main.cpp" -o "$work/badcuda" 2>&1 && "$work/badcuda" 2>&1); code=$?
     [ $code = 3 ] && [[ $log == *"CUDA_ERROR_INVALID_PTX"* ]] && pass "ptx error" || fail "ptx error (exit $code)" "$log"
+    for o in -O0 -O3; do
+        log=$("$ftlc" $o -Wall -Wextra cu/main.cpp -o "$work/cu" 2>&1 && "$work/cu" 2>&1)
+        [ "$log" = ok ] && pass "cu $o" || fail "cu $o" "$log"; done
+
+    # An unchanged rebuild runs no cumetalc; a change in an included file, however it is included, runs it once.
+    mkdir -p "$work/cuc/inc" && cd "$work/cuc" || exit 2
+    printf '#!/bin/sh\necho x >> "%s/cucount"\nexec %s/bin/cumetalc "$@"\n' "$work" "$cumetal" > spy && chmod +x spy
+    echo '#include <b.h>' > a.h; echo '#define VALUE 1' > inc/b.h
+    printf '// bridge: -Iinc\n#include <cuda_runtime.h>\n#include "a.h"\n__global__ void k(int* p) { *p = VALUE; }\n' > k.cu
+    printf '#include <cstdio>\n__import("k.cu");\nint main() { gpu::buffer<int> b(1); k(gpu::grid(1), gpu::block(1), b); std::printf("%%d", b.read()[0]); }\n' > main.cpp
+    build() { FTLC_BRIDGE_CUMETALC=$work/cuc/spy "$ftlc" main.cpp -o k 2>&1 && ./k; }
+    a=$(build) b=$(build) n1=$(wc -l < "$work/cucount"); touch -r inc/b.h stamp; echo '#define VALUE 2' > inc/b.h; touch -r stamp inc/b.h
+    c=$(build) n2=$(wc -l < "$work/cucount"); echo '#define VALUE 1' > inc/b.h; d=$(build) n3=$(wc -l < "$work/cucount")
+    [ "$a$b$c$d" = 1121 ] && [ $((n1)) = 1 ] && [ $((n2)) = 2 ] && [ $((n3)) = 2 ] && pass "cu cache" || fail "cu cache" "$a $b $c $d, compiles $n1 $n2 $n3"
+    printf '#include <cuda_runtime.h>\n__global__ void k(int* p) {\n  *p = oops;\n}\n' > k.cu; log=$(build)
+    [[ $log == *"k.cu:3:8: error:"*oops* ]] && pass "cu error position" || fail "cu error position" "$log"
+    printf '// bridge: -Xcompiler\n__global__ void k() {}\n' > k.cu; log=$(build)
+    [[ $log == *"is not a flag a CUDA file may give"* ]] && pass "cu refuses flags" || fail "cu refuses flags" "$log"
+    printf '#include <cuda_runtime.h>\n__device__ int f() { return 1; }\n' > k.cu; log=$(build)
+    [[ $log == *"no __global__ function"* ]] && pass "cu without kernels" || fail "cu without kernels" "$log"
+    log=$(FTLC_BRIDGE_CUMETALC=/nonexistent/cumetalc "$ftlc" main.cpp -o k 2>&1)
+    [[ $log == *"no cumetalc at /nonexistent"* ]] && pass "cu without cumetalc" || fail "cu without cumetalc" "$log"
+    cd - > /dev/null || exit 2
 else echo "SKIP  cuda (no CuMetal: brew install lulzx/tap/cumetal)"; fi
 if log=$("$ftlc" ../examples/appkit/main.cpp -o "$work/appkit" 2>&1); then pass "appkit example builds"; else fail "appkit example builds" "$log"; fi
 [ $failures = 0 ] && echo "all passed" || { echo "$failures failed"; exit 1; }

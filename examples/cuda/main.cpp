@@ -3,7 +3,7 @@
 //   ftlc-bridge main.cpp -o main && ./main
 #include <cstdio>
 #include <vector>
-__import("saxpy.ptx");
+__import("saxpy.cu");
 
 int main() {
     unsigned n = 1000;  // not a multiple of the block size: the kernel checks its index

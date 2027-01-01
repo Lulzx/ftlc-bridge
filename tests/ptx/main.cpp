@@ -1,6 +1,6 @@
 #include <cstdio>
 #include <thread>
-__import("../../examples/cuda/saxpy.ptx");
+__import("saxpy.ptx");
 __import("kernels.ptx");
 struct Affine { float scale; int shift; double bias; };
 void other();
